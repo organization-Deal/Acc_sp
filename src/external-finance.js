@@ -206,6 +206,32 @@ async function eReceipt(owner,saved,all){
   await eWrite(owner.env,x,{[EF.audit]:JSON.stringify(x.audit),...(saved.stage==='not'?{[EF.delivery]:'ส่งแล้ว • '+at}:{})});
  }
 }
+async function deliverReviewRoute(owner,all,recipients,route,budget,counts){
+ let sends=0;
+
+  const delegate=route==='delegate',stage=delegate?'may':route;
+  const recipient=route==='may'?recipients.may:recipients.not,active=[],covered=new Set();
+  for(const key of await owner.ctx.storage.get('external:active:'+route)||[]){
+   const saved=await owner.ctx.storage.get(key);if(!saved?.message)continue;
+   let pending;
+   const render=await eRender(saved,all);pending=render.pending;
+   try{await ePatch(owner,key,saved,render.card);}catch(error){console.log('EXTERNAL_CARD_REFRESH_ERROR',route,String(error.message));}
+   await eReceipt(owner,saved,all);
+   if(pending&&saved.recipient===recipient&&Date.now()-saved.created<7*86400000){active.push(key);for(const s of saved.signatures){const x=all.find(r=>r.id===s.id);if(x&&x.audit?.epoch===s.epoch&&await externalFingerprint(x)===s.fingerprint&&await externalStage(x)===stage)covered.add(x.id);}}
+   else {saved.retired=true;await owner.ctx.storage.put(key,saved);}
+  }
+  const remaining=[];for(const x of all)if((!delegate||permitsDelegate(x))&&await externalStage(x)===stage){if(!delegate)counts[stage]++;if(!covered.has(x.id))remaining.push(x);}
+  remaining.sort((a,b)=>a.kind.localeCompare(b.kind)||a.company.id.localeCompare(b.company.id)||a.id.localeCompare(b.id));
+  for(let i=0;i<remaining.length&&sends<budget;i+=5){
+   const rows=remaining.slice(i,i+5),signatures=await Promise.all(rows.map(async x=>({id:x.id,fingerprint:await externalFingerprint(x),epoch:x.audit.epoch})));
+   const key='external:card:'+route+':'+await digest([signatures,recipient,Math.floor(Date.now()/(7*86400000))]);let saved=await owner.ctx.storage.get(key);
+   if(!saved){saved={version:1,stage,delegate,recipient,signatures,nonce:crypto.randomUUID(),created:Date.now()};await owner.ctx.storage.put(key,saved);await owner.ctx.storage.put('external:nonce:'+saved.nonce,key);}
+   if(!saved.message){const c=(await eRender(saved,rows)).card;saved.message=await eSend(owner.env,recipient,c,key);saved.sentAt=Date.now();saved.renderHash=await digest(c);await owner.ctx.storage.put(key,saved);sends++;}
+   await eReceipt(owner,saved,all);active.push(key);
+  }
+  await owner.ctx.storage.put('external:active:'+route,active);
+ return sends;
+}
 export async function externalTick(owner,{unified=false}={}){
  if(owner.env.FINANCE_ENABLED!=='true')return {disabled:true};
  const subscriptionKey='external:table-events:'+CFG.BASE_TOKEN;
@@ -214,6 +240,8 @@ export async function externalTick(owner,{unified=false}={}){
   catch(e){console.log('PARTNER_TABLE_EVENT_SUBSCRIPTION_ERROR',String(e.message));}
  }
  const all=await externalSnapshot(owner.env),recipients=await people(owner.env);
+ const counts={not:0,may:0,transfer:0};
+ const maySends=await deliverReviewRoute(owner,all,recipients,'may',4,counts);
  let enabledAt=await owner.ctx.storage.get('external:documents-enabled-at');if(!enabledAt){enabledAt=Date.now();await owner.ctx.storage.put('external:documents-enabled-at',enabledAt);}
  // Process accounting commands before routine PDF refreshes. Rotate pending commands
  // so one unreadable attachment cannot monopolize the document budget.
@@ -254,28 +282,8 @@ export async function externalTick(owner,{unified=false}={}){
  if(lastCommand)await owner.ctx.storage.put('external:document-command-cursor',lastCommand);
  all.splice(0,all.length,...refreshed);
  const transfer=await eTransferSummary(owner,all,recipients.not,unified);
- let sends=transfer.sends;const counts={not:0,may:0,transfer:transfer.count};
- for(const route of ['delegate','not','may']){
-  const delegate=route==='delegate',stage=delegate?'may':route;
-  const recipient=route==='may'?recipients.may:recipients.not,active=[],covered=new Set();
-  for(const key of await owner.ctx.storage.get('external:active:'+route)||[]){
-   const saved=await owner.ctx.storage.get(key);if(!saved?.message)continue;
-   let pending;
-   const render=await eRender(saved,all);await ePatch(owner,key,saved,render.card);pending=render.pending;await eReceipt(owner,saved,all);
-   if(pending&&saved.recipient===recipient&&Date.now()-saved.created<7*86400000){active.push(key);for(const s of saved.signatures){const x=all.find(r=>r.id===s.id);if(x&&x.audit?.epoch===s.epoch&&await externalFingerprint(x)===s.fingerprint&&await externalStage(x)===stage)covered.add(x.id);}}
-   else {saved.retired=true;await owner.ctx.storage.put(key,saved);}
-  }
-  const remaining=[];for(const x of all)if((!delegate||permitsDelegate(x))&&await externalStage(x)===stage){if(!delegate)counts[stage]++;if(!covered.has(x.id))remaining.push(x);}
-  remaining.sort((a,b)=>a.kind.localeCompare(b.kind)||a.company.id.localeCompare(b.company.id)||a.id.localeCompare(b.id));
-  for(let i=0;i<remaining.length&&sends<4;i+=5){
-   const rows=remaining.slice(i,i+5),signatures=await Promise.all(rows.map(async x=>({id:x.id,fingerprint:await externalFingerprint(x),epoch:x.audit.epoch})));
-   const key='external:card:'+route+':'+await digest([signatures,recipient,Math.floor(Date.now()/(7*86400000))]);let saved=await owner.ctx.storage.get(key);
-   if(!saved){saved={version:1,stage,delegate,recipient,signatures,nonce:crypto.randomUUID(),created:Date.now()};await owner.ctx.storage.put(key,saved);await owner.ctx.storage.put('external:nonce:'+saved.nonce,key);}
-   if(!saved.message){const c=(await eRender(saved,rows)).card;saved.message=await eSend(owner.env,recipient,c,key);saved.sentAt=Date.now();saved.renderHash=await digest(c);await owner.ctx.storage.put(key,saved);sends++;}
-   await eReceipt(owner,saved,all);active.push(key);
-  }
-  await owner.ctx.storage.put('external:active:'+route,active);
- }
+ let sends=transfer.sends+maySends;counts.transfer=transfer.count;
+ for(const route of ['delegate','not'])sends+=await deliverReviewRoute(owner,all,recipients,route,Math.max(0,4-sends),counts);
  const transferCards=transfer.cards;await owner.ctx.storage.put('external:lastPoll',{at:Date.now(),counts,sends,transferCards});console.log('EXTERNAL_FINANCE_POLL',JSON.stringify({counts,sends,transferCards}));return {ok:true,counts,sends,transferCards};
 }
 // Lark supplies the editor and the changed fields in its authenticated record event.
@@ -298,7 +306,7 @@ export async function externalTableReview(owner,body){
  const field=fields.items.find(f=>f.field_name===EF[role]&&f.type===7)?.field_id;
  const slipField=table===SUMMARY&&fields.items.find(f=>f.field_name==='หลักฐานการโอน'&&f.type===17)?.field_id;
  if(!field&&!slipField)return;
- let internal;
+ let internal,notifyMay=false;
  for(const action of e.action_list||[]){
   if(action.action!=='record_edited'||!/^rec[a-zA-Z0-9]+$/.test(action.record_id))continue;
   if(slipField){
@@ -318,7 +326,7 @@ export async function externalTableReview(owner,body){
    }
   }
   const before=action.before_value?.find(v=>v.field_id===field),after=action.after_value?.find(v=>v.field_id===field);
-  if(after?.field_value!=='true'||before?.field_value==='true')continue;
+  if(![true,'true'].includes(after?.field_value)||[true,'true'].includes(before?.field_value))continue;
   if(table===SUMMARY){
    internal??=await snapshot(owner.env);
    const x=internal.find(item=>item.r.record_id===action.record_id);
@@ -336,12 +344,14 @@ export async function externalTableReview(owner,body){
   }
   const x=await eFresh(owner.env,{kind:'partner',table,r:{record_id:action.record_id}});
   if(x.r.fields[EF[role]]!==true||await externalStage(x)!==role)continue;
-  // Never apply a delayed event to a new accounting submission or an unseen request.
+  // Bind the table decision to the current accounting submission.
   const sent=x.audit.delivery?.[role]?.at;
-  if(!sent||at<sent||at<x.audit.accounting.at)continue;
+  if(at<x.audit.accounting.at||(role==='may'&&(!sent||at<sent)))continue;
   if(role==='may'&&(x.audit.not?.actor!==recipients.not||at<x.audit.not.at))continue;
   await eStateWrite(owner.env,x,{...x.audit,stage:role==='not'?'may':'transfer',[role]:{actor,at,source:'lark_table',eventId:body.header.event_id}});
+  if(role==='not')notifyMay=true;
  }
+ if(notifyMay)await deliverReviewRoute(owner,await externalSnapshot(owner.env),recipients,'may',4,{may:0});
 }
 export async function externalCallback(owner,b){
  if(owner.env.FINANCE_ENABLED!=='true'||!verifiedCallback(owner.env,b))throw Error('Unauthorized callback');

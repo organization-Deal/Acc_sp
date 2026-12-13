@@ -252,7 +252,7 @@ async function deliverReviewRoute(owner,all,recipients,route,budget,counts){
    if(pending&&saved.recipient===recipient&&Date.now()-saved.created<7*86400000){active.push(key);for(const s of saved.signatures){const x=all.find(r=>r.id===s.id);if(x&&x.audit?.epoch===s.epoch&&await externalFingerprint(x)===s.fingerprint&&await externalStage(x)===stage)covered.add(x.id);}}
    else {saved.retired=true;await owner.ctx.storage.put(key,saved);}
   }
-  const remaining=[];for(const x of all)if((!delegate||(permitsDelegate(x)&&x.audit.not.actor===recipients.not&&x.r.fields[EF.may]!==true))&&await externalStage(x)===stage){if(!delegate)counts[stage]++;if(!covered.has(x.id))remaining.push(x);}
+  const remaining=[];for(const x of all)if((!delegate||(permitsDelegate(x)&&x.audit.not.actor===recipients.not))&&await externalStage(x)===stage){if(!delegate)counts[stage]++;if(!covered.has(x.id))remaining.push(x);}
   remaining.sort((a,b)=>a.kind.localeCompare(b.kind)||a.company.id.localeCompare(b.company.id)||a.id.localeCompare(b.id));
   for(let i=0;i<remaining.length&&sends<budget;i+=5){
    const rows=remaining.slice(i,i+5),signatures=await Promise.all(rows.map(async x=>({id:x.id,fingerprint:await externalFingerprint(x),epoch:x.audit.epoch})));
@@ -264,62 +264,6 @@ async function deliverReviewRoute(owner,all,recipients,route,budget,counts){
   await owner.ctx.storage.put('external:active:'+route,active);
  return sends;
 }
-const verifiedReviews = new Set([
- '3506c06127595933a1dfdeb3b29001ff820354ef0a664652afd921ca2e30e015',
- 'a36df8664575130eb18139641e2ca8c66d57db8a946ee6e8e1840d4c79598caa',
- '4c2462c4f5cedfecf7faa595a5d52b4c44429b59da82d91656958896d1beb998',
- '9f33877ff561d85b61d655f29381a2e446bdb986621b7f244afc712cc4de2dc8',
- 'eb383c9962e506b508c40eadf408316785c5e0d8299674c97d3addd98bb158e1',
- '1dca0bf701ec3f7530285411ced12fcb39f909026db0200d9867883af4c5bc16',
- '2d4855c7b84de477a468a836871a52feb37c792fbd8bc8e4c9a894d457f870d2',
- '8da8655d8d75df10f698b87ab70e9479c2504764514be70f47ce7638a86a75f2',
- '5d076f589badc91135260c61f0030ce015277bed90ed88fd93129d5cad8b61e1',
- '302d872b80394cb329708f203929bd7885b5ee5a86868896e287cb8279778639',
- '422d0c4e6574e530b4554464864f218e5dcae389580dd5e0bd172fe253ce494a',
- 'a5edc6bbc1c0514c171f9bb9d91c40076f08ee6cfcc0b1cfc8efea344cf773c6',
- 'f2f26d725ba2e2b65c52f7313e7e27527a013c081a8de5335a800f25d81853b5',
- 'c11098a3dc4a7ae869afb87edb25f871d875e664391943af89aaf8c1e33b9304',
- '6b8b4f40320c761eb4d2ccf7368e8cfdd4a10215b5c6e35499688f785dd9cf3c',
- '4636c6db147caf8fcdf14e0fc26be8fd75af099de5a971c8ae6710720a9b67e2',
- '764e6cc293c2566e4670a0b5f07f355bb9fedfbdcd82c94922393a2d7da99be1',
- 'ac0e7fccad26897d964ba810cecece282b81da4e31a19dc8de08e9ab7e6e2fb8',
- '51b2370bf3b6445efd40a1ed2af8750f9911e07af1b3578c0382d7381cf764f3',
- '54f34ba29929690e83b69fb39d328ad3066fdb5259655075dbd82a7f8cb1ed18',
- 'b4bd71d968a83f7bbc2da8eaf3cd5031c0560daef7f9333f950644d03cd5c901',
- 'b3c071939be579be1d61f7ac37fdaed9de9e89da0dcd789fe9bcc7c69773bea2',
- 'd3432dc1ee7c93c2084c0bd07d5dc5aea9de711a140e8c2a089868f50121b6d0',
- '5ca71208cfc95c8b8c07921593ba556bd312d8f9d7223f87e7c921a9135c1791',
- 'de7bb4de91471a21c69f19034b629a491c57444dbb6b87a31928f5a659cf00ae',
- '8f93eb0286fa9f7a5cf830dbbba4ffe5b9edb73dca5118f6b7d4e1bfe4405163',
- 'ec87f02e7050dcd6940b05963e2faeb1cb93954b9d8a24aeb0bb6fd3ce05a8ea',
- '2444f0b6df037732cd96d917cee2904cd9ecc786547242b7352f03b0a961cd86',
- '2be8f779d79404065cfedcfb8b4e4183857ace7ec95f4b1d780ee95fab1e61fa',
- 'c4eb3f8808501aa9c767aa92afa2f599e83f04452aa826da9ef988fff02bbbb5',
- 'fdec73ebe22414d41912f39593a7e5aa151e23145ab1c31ce0ad2e4917a0aa6e',
- '9014a964a5e3ae4305135e394c100d911d23e423310607bae3a8dbc78b9ed510',
- '0246f2ffe5751f5cdaac4715b77024fcf7ba7ef4eeac7cb6dcb87e3e5c264428',
- 'b66258ae30b050e43e277e23f23f6f53222dc7168116b1fa7f70113bd20e8ef2',
- '1dd8503d33d7ec7bf5696b3f00f6362de888d18f66e48f72de1daa00a8766b4e',
- 'b93e35fa8e5456f2a94d0d5b96d2efc7c7b7c8438c03f7b3ef121a77d3d8757c',
- '138443581c023c760332ca47f799fe41e93c7fca65a7476d1fd1d189f9f5d41d',
-]);
-async function recoverDec13(owner,all,recipients){
- let count=0;
- for(const row of all){
-  if(row.kind!=='partner'||row.audit?.stage!=='may'||row.r.fields[EF.may]!==true||
-     !verifiedReviews.has(await digest([row.doc,row.audit.epoch])))continue;
-  const path=recordsPath(row.table)+'/'+row.r.record_id+'?automatic_fields=true&user_id_type=open_id';
-  const x=externalRow(row.kind,(await api(owner.env,path)).record);
-  const actor=x.r.last_modified_by?.id,at=Number(x.r.last_modified_time),sent=x.audit?.delivery?.may;
-  if(!actor||actor!==recipients.not||!Number.isSafeInteger(at)||
-     at<Date.parse('2026-12-13T21:49:00+07:00')||at>=Date.parse('2026-12-13T21:53:00+07:00')||
-     x.doc!==row.doc||x.audit?.epoch!==row.audit.epoch||!sent?.message||!(sent.at<=at)||
-     x.r.fields[EF.not]!==true||x.r.fields[EF.may]!==true||await externalStage(x)!=='may')continue;
-  await approvePartner(owner,x,recipients,{actor,at,source:'lark_table_history_replay',recoveredAt:Date.now()});
-  Object.assign(row,x);
-  if(++count===10)break;
- }
-}
 export async function externalTick(owner,{unified=false}={}){
  if(owner.env.FINANCE_ENABLED!=='true')return {disabled:true};
  const subscriptionKey='external:table-events:'+CFG.BASE_TOKEN;
@@ -328,7 +272,6 @@ export async function externalTick(owner,{unified=false}={}){
   catch(e){console.log('PARTNER_TABLE_EVENT_SUBSCRIPTION_ERROR',String(e.message));}
  }
  const all=await externalSnapshot(owner.env),recipients=await people(owner.env);
- await recoverDec13(owner,all,recipients);
  const counts={not:0,may:0,transfer:0};
  const maySends=await deliverReviewRoute(owner,all,recipients,'may',4,counts);
  let enabledAt=await owner.ctx.storage.get('external:documents-enabled-at');if(!enabledAt){enabledAt=Date.now();await owner.ctx.storage.put('external:documents-enabled-at',enabledAt);}

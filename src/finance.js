@@ -215,11 +215,38 @@ export async function tableReview(env,x){
  Object.assign(x.r.fields,fields);
 }
 // Single coordinator DO serializes polling and callbacks; receipt sessions use other names.
+// Restore only NOT's documented review events. Lark history displays minute precision.
+async function restoreInternalReviews(env,all){
+ const batch=new Map([
+  ['PSH-20261207-C4F2BA13',[441900,'02:36']],
+  ['PWA-20261208-4C3A7472',[1230453,'02:35']],
+  ['PWA-20261208-5370C6A0',[73000,'02:36']],
+  ['PWA-20261208-4E89F361',[89500,'02:36']]
+ ]);
+ for(const x of all){
+  const doc=textOf(x.r.fields['เลขใบขอเบิก']),item=batch.get(doc);
+  if(!item||!x.j||x.r.fields['เวลานอตตรวจผ่าน'])continue;
+  const path=recordsPath(SUMMARY)+'/'+x.r.record_id;
+  const r=(await api(env,path)).record,f=r.fields,at=Date.parse('2026-12-11T'+item[1]+':00+07:00');
+  if(textOf(f['เลขใบขอเบิก'])!==doc||Math.round(Number(f['ยอดรวม'])*100)!==item[0]||
+    f['นอตตรวจผ่าน']!==true||f.Approve!==true||f['เวลานอตตรวจผ่าน']||textOf(f['ผู้ตรวจสอบก่อนอนุมัติ'])||
+    f['หลักฐานการโอน']?.length||linkOf(f['PDF อนุมัติแล้ว'])||x.j.approvedPdf||
+    textOf(f[DELIVERY_ID])!=='om_x100b7ea6d16a94a0ed04222c54b6f32'||!f[DELIVERY_AT]||
+    !(Number(f[DELIVERY_AT])<=at&&Number(f['เวลาบัญชีตรวจผ่าน'])<=at&&Number(f['เวลาขอส่งให้นอตซ้ำ']||0)<=at)||
+    isTestVoucher(f,x.j)||await checkedStage({...r,fields:{...f,Approve:false,'นอตตรวจผ่าน':false}},x.j)!=='not')continue;
+  const hash=await fingerprint(r,x.j);
+  if(textOf(f['ข้อมูลที่นอตตรวจผ่าน'])&&textOf(f['ข้อมูลที่นอตตรวจผ่าน'])!==hash)continue;
+  const fields={'ผู้ตรวจสอบก่อนอนุมัติ':'นอต (NOT)','เวลานอตตรวจผ่าน':at,'ข้อมูลที่นอตตรวจผ่าน':hash};
+  await api(env,path,'PUT',{fields});
+  Object.assign(f,fields);x.r=r;
+ }
+}
 export async function financeTick(owner,{unifiedTransfers=false}={}){
  const {env,ctx}=owner;if(env.FINANCE_ENABLED!=='true')return {disabled:true};
  if(!env.LARK_VERIFICATION_TOKEN)throw Error('Missing callback verification setting');
  for(const key of await ctx.storage.get('pending-finance-retries')||[]){const job=await ctx.storage.get(key);if(job&&!job.done&&job.nextAt<=Date.now()){await financeCallback(owner,job.body);break;}}
  const [all,recipients]=await Promise.all([snapshot(env),people(env)]);const groups={accounting:[],not:[],may:[],transfer:[],test:[]};
+ try{await restoreInternalReviews(env,all);}catch(e){console.log('REVIEW_RECOVERY_RETRY',e.message);}
  // Recover receipts for existing cards without sending them again or inventing dates.
  if(ctx.storage.list&&!await ctx.storage.get('delivery-backfill:v1')){
   let complete=true;

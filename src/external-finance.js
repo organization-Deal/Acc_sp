@@ -96,7 +96,11 @@ async function approvePartner(owner,x,recipients,decision){
  }
  await eStateWrite(owner.env,x,{...a,may,stage:'transfer'},{[EF.status]:'อนุมัติแล้ว • รอสร้าง PDF'});
 }
-const statusFor=(stage,a)=>stage==='transfer'&&a?.may?.delegated?'นอตอนุมัติแล้ว • รอนอตโอน':eStatus[stage];
+const statusFor=(stage,a)=>{
+ if(stage!=='transfer')return eStatus[stage];
+ const who=a?.may?.delegated?'นอต':'เมย์';
+ return who+'อนุมัติแล้ว • '+(a?.delivery?.transfer?.message?'ส่งแชทนอตแล้ว • ':'')+'รอนอตโอน';
+};
 async function eList(env,table){let out=[],page='';do{const d=await api(env,recordsPath(table)+'?page_size=500'+(page?'&page_token='+encodeURIComponent(page):''));out.push(...d.items||[]);page=d.has_more?d.page_token:'';}while(page);return out;}
 export async function externalSnapshot(env){return (await Promise.all(Object.entries(EXTERNAL_TABLES).map(async([kind,t])=>(await eList(env,t.table)).map(r=>externalRow(kind,r))))).flat();}
 async function eFresh(env,x){return externalRow(x.kind,(await api(env,recordsPath(x.table)+'/'+x.r.record_id)).record);}
@@ -190,6 +194,22 @@ async function eTransferSummary(owner,all,recipient,unified=false){
   }else{
    saved.notifiedIdentities=identities;await store.put(key,saved);
    await ePatch(owner,key,saved,card);
+  }
+ }
+ // Only record a receipt after a successful send/patch of the current queue.
+ if(current?.saved.message&&current.saved.sentAt){
+  const {message,sentAt}=current.saved;
+  for(const row of rows){
+   if(row.kind!=='partner'||row.audit?.delivery?.transfer||!row.audit?.may?.source||
+      row.audit.may.at>sentAt)continue;
+   try{
+    const fresh=await eFresh(owner.env,row),a=fresh.audit;
+    if(a?.epoch!==row.audit.epoch||a.fingerprint!==row.audit.fingerprint||a.delivery?.transfer||
+       a.may?.at!==row.audit.may.at||a.may.actor!==row.audit.may.actor||await externalStage(fresh)!=='transfer')continue;
+    const updated={...a,delivery:{...a.delivery,transfer:{message,at:sentAt,recipient}}};
+    await eWrite(owner.env,fresh,{[EF.audit]:JSON.stringify(updated),[EF.status]:statusFor('transfer',updated)});
+    Object.assign(row,fresh);
+   }catch(error){console.log('PARTNER_TRANSFER_RECEIPT_RETRY',row.id,String(error.message));}
   }
  }
  for(const {key,saved} of existing){
@@ -345,6 +365,9 @@ export async function externalTick(owner,{unified=false}={}){
    continue;
   }
   if(!x.audit)continue;const stage=await externalStage(x);
+  // Avoid a second write while waiting for the delivery receipt.
+  if(x.kind==='partner'&&stage==='transfer'&&x.audit.may?.source&&!x.audit.delivery?.transfer)continue;
+  if(stage==='documents'&&x.audit.may?.actor&&x.audit.stage==='transfer'&&textOf(x.r.fields[EF.status])==='อนุมัติแล้ว • รอสร้าง PDF')continue;
   const status=stage==='changed'?'ข้อมูลรายการเปลี่ยน • ให้บัญชีตรวจใหม่':stage==='blocked'?'ข้อมูลไม่ครบ • '+externalProblem(x):statusFor(stage,x.audit);
   if(status&&textOf(x.r.fields[EF.status])!==status)await eWrite(owner.env,x,{[EF.status]:status,...(['changed','blocked'].includes(stage)?{[EF.not]:false,[EF.may]:false}:{})});
  }

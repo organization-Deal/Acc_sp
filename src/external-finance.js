@@ -267,15 +267,24 @@ async function deliverReviewRoute(owner,all,recipients,route,budget,counts){
 // Verified NOT checkbox edit in Lark history before bot delivery metadata changed.
 async function recover593(owner,all,recipients){
  const epoch='91d14f82-8dd1-4b17-81fa-281b5a6f71bf';
- const row=all.find(x=>x.kind==='partner'&&x.doc==='593PAY_'&&x.audit?.epoch===epoch);
+ const row=all.find(x=>x.kind==='partner'&&x.audit?.epoch===epoch);
  if(row?.audit?.stage!=='may')return;
  const x=await eFresh(owner.env,row),f=x.r.fields,a=x.audit;
- if(x.doc!=='593PAY_'||x.amount!==123119.94||textOf(f[ED.number])!=='PAY-PWA-AF1B665641EA'||
-    a?.epoch!==epoch||a.fingerprint!=='23188591dc5a3a3f25bb57ab3ce1c18cd3efab4bb420fdab2bce299e2b8777d3'||
-    a.not?.actor!==recipients.not||a.not.at!==1797152273826||a.delivery?.may?.at!==1797152285894||
-    a.delivery?.delegate?.at!==1797175667633||a.may||a.paid||f[EF.request]||
-    f[EF.not]!==true||f[EF.may]!==true||f[ED.approved]?.length||f[ED.paid]?.length||
-    f['หลักฐานการโอน']?.length||await externalStage(x)!=='may')return;
+ const reason=[
+  [x.doc.trim()!=='593PAY_','เลขใบเบิก'],
+  [Math.round(x.amount*100)!==12311994,'ยอด'],
+  [textOf(f[ED.number]).trim()!=='PAY-PWA-AF1B665641EA','เลขเอกสาร'],
+  [a?.epoch!==epoch||a?.fingerprint!=='23188591dc5a3a3f25bb57ab3ce1c18cd3efab4bb420fdab2bce299e2b8777d3','รุ่น'],
+  [a?.not?.actor!==recipients.not,'ผู้ตรวจ'],
+  [a?.not?.at!==1797152273826,'เวลาตรวจ'],
+  [a?.delivery?.may?.at!==1797152285894,'เวลาส่งเมย์'],
+  [a?.delivery?.delegate?.at!==1797175667633,'เวลาส่งนอต'],
+  [a?.may||a?.paid||f[EF.request],'สถานะ'],
+  [f[EF.not]!==true||f[EF.may]!==true,'ช่องอนุมัติ'],
+  [f[ED.approved]?.length||f[ED.paid]?.length||f['หลักฐานการโอน']?.length,'หลักฐาน'],
+  [await externalStage(x)!=='may','ขั้นตอน']
+ ].find(([blocked])=>blocked);
+ if(reason){row.check593='รอตรวจสอบ • '+reason[1];return;}
  const now=Date.now();
  await approvePartner(owner,x,recipients,{actor:recipients.not,at:now,source:'lark_table_history_replay',reviewedMinute:'2026-12-13T21:50+07:00',recoveredAt:now});
  Object.assign(row,x);
@@ -328,7 +337,7 @@ export async function externalTick(owner,{unified=false}={}){
   // Avoid a second write while waiting for the delivery receipt.
   if(x.kind==='partner'&&stage==='transfer'&&x.audit.may?.source&&!x.audit.delivery?.transfer)continue;
   if(stage==='documents'&&x.audit.may?.actor&&x.audit.stage==='transfer'&&textOf(x.r.fields[EF.status])==='อนุมัติแล้ว • รอสร้าง PDF')continue;
-  const status=stage==='changed'?'ข้อมูลรายการเปลี่ยน • ให้บัญชีตรวจใหม่':stage==='blocked'?'ข้อมูลไม่ครบ • '+externalProblem(x):statusFor(stage,x.audit);
+  const status=stage==='may'&&x.check593?x.check593:stage==='changed'?'ข้อมูลรายการเปลี่ยน • ให้บัญชีตรวจใหม่':stage==='blocked'?'ข้อมูลไม่ครบ • '+externalProblem(x):statusFor(stage,x.audit);
   if(status&&textOf(x.r.fields[EF.status])!==status)await eWrite(owner.env,x,{[EF.status]:status,...(['changed','blocked'].includes(stage)?{[EF.not]:false,[EF.may]:false}:{})});
  }
  if(lastCommand)await owner.ctx.storage.put('external:document-command-cursor',lastCommand);

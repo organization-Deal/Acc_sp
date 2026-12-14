@@ -16,11 +16,12 @@ export function accountFits(raw,account){
 }
 export function bankCode(value){
  const v=String(value||'').toUpperCase().replace(/[\s.()_-]/g,'');
+ // BANGKOKBANK ends in KBANK after normalization.
+ if(/กรุงเทพ|BANGKOKBANK|BBL/.test(v))return 'BBL';
  if(/กสิกร|KASIKORN|KBANK/.test(v))return 'KBANK';
  if(/ไทยพาณิชย์|SIAMCOMMERCIAL|SCB/.test(v))return 'SCB';
  if(/กรุงไทย|KRUNGTHAI|KTB/.test(v)||v==='BT')return 'KTB';
  if(/กรุงศรี|AYUDHYA|BAY/.test(v))return 'BAY';
- if(/กรุงเทพ|BANGKOKBANK|BBL/.test(v))return 'BBL';
  if(/ทหารไทย|ธนชาต|TMB|TTB/.test(v))return 'TTB';
  if(/ออมสิน|GSB/.test(v))return 'GSB';
  if(/พร้อมเพย์|PROMPTPAY/.test(v))return 'PROMPTPAY';
@@ -451,6 +452,13 @@ function updateCommit(){
  if(readyKey!==key){$('confirmPaid').checked=false;readyKey=key;}
  const remaining=slips.filter(s=>!s.done).length-ready.length;
  $('readyInfo').textContent=(reading?'กำลังอ่านใบอื่น • ':'')+'พร้อมแนบ '+ready.length+' ใบ • รอตรวจ '+remaining+' ใบ'+(slips.some(s=>s.dirty)?' • กดบันทึกข้อมูลที่แก้ไขก่อน':'')+(ready.length&&!$('confirmPaid').checked?' • ตรวจรายการแล้วติ๊กยืนยันด้านล่าง':'');
+ const summary=$('readyInfo');summary.style.whiteSpace='pre-line';
+ slips.forEach((s,i)=>{
+  if(s.done||ready.includes(s)||s.pending)return;
+  const o=s.draft?.ocr;
+  const why=s.error?'อ่านไม่ได้ ลองอ่านใหม่':s.dirty?'บันทึกข้อมูลที่แก้ไข':!s.company?'เลือกบริษัท':s.manualMode?'เลือกรายการเอง':s.id&&!s.draft.ref?'ไม่มีเลขธุรกรรม ตรวจภาพแล้วกด “ตรวจแล้ว เลือกใบนี้เอง”':'ตรวจบัญชีและเลือกรายการให้ตรงกับภาพ';
+  summary.textContent+='\\nใบที่ '+(i+1)+(o?.amount?' • '+fmt(o.amount)+' '+(o.currency||''):'')+' • '+why;
+ });
  $('commit').disabled=busy||test||!ready.length||!$('confirmPaid').checked;
  $('commit').textContent='ยืนยันแนบเฉพาะใบที่พร้อม ('+ready.length+' รายการ)';
 }

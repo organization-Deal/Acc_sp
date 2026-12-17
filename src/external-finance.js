@@ -312,10 +312,13 @@ async function reconcileDec16(owner,all,recipients){
   if(!pendingTableApproval(x,recipients)||!historyChecks.has(await key(x)))continue;
   if(await externalStage(x)==='may')selected.push(x);
  }
+ console.log('HISTORY_CANDIDATES',selected.length,all.filter(x=>pendingTableApproval(x,recipients)).length);
  if(!selected.length)return;
  const data=await api(owner.env,recordsPath(EXTERNAL_TABLES.partner.table)+'/batch_get','POST',{
   record_ids:selected.map(x=>x.r.record_id),user_id_type:'open_id',automatic_fields:true
  });
+ const checks=(data.records||[]).map(r=>[!!r.last_modified_by?.id,r.last_modified_by?.id===recipients.not,Number(r.last_modified_time)>0?new Date(Number(r.last_modified_time)+25200000).toISOString().slice(0,10):'-',r.fields?.[EF.may]===true,r.fields?.[EF.not]===true].join(' '));
+ console.log('HISTORY_RESULTS',JSON.stringify(checks.reduce((a,k)=>{a[k]=(a[k]||0)+1;return a},{})));
  for(const r of data.records||[]){
   const x=selected.find(row=>row.r.record_id===r.record_id);
   const at=Number(r.last_modified_time),actor=r.last_modified_by?.id;

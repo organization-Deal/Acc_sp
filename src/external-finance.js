@@ -271,69 +271,6 @@ function pendingTableApproval(x,recipients){
 }
 // Request authenticated confirmation once per submission if a table event was lost.
 // Never infer approval or an actor from a checkbox.
-// One-time reconciliation of field histories inspected in Lark. Each digest
-// binds the submission epoch and exact expense fingerprint for that row.
-// A tick alone, a display name or a row's last editor alone is insufficient.
-const historyChecks = new Set([
- "37a629d704ef108aee4ab101ee21e9306c97de7df6fb204a454b0e865e50fb36",
- "d5e741170951ae02e8841a7bff0729996bf30a3ef122e0124e8941e835f9e94a",
- "8797f99936f66bb181a0c79cd4e24da6bc93e0ae882bbf9a96c4dc4257780447",
- "c59a409e4129940853a3814ace43f826a05769f7af542a2f1a1532fb7b77b21a",
- "12fbde9ec804e9c807dbca379eed4660ef0a6b7a72ca8ee8b783f70b5a232a45",
- "6e0875277d761503ee05d2044ce4c58f0bb7f4e23570f1d1481d9e05d64566b8",
- "e3d37a6d746be0a88f63ad66d10b2b4859a4c4e8ff2de076cea30f0515c62f53",
- "9efb107d43fbe6358e4fc1bf64b7f01324c26d4077081dcc30349d00eee30d32",
- "593ff579a25cd2f0cf3730f605b0f6015ac0a2b66443ec12f81d62ee2d5d26ae",
- "ed2d5283c08aa89d021397b2b2c25ab10c22f58b6553412bd1c06ad2a2cc3d2a",
- "fd45c725bc033bb1eca3fe9c7004a5b1b39af1c5983e72de389718c1dc13518c",
- "80ba1be1ea89b2ba5eb7d0bf9df30416025e56641cd04a1b0ef92c5618690f9a",
- "66e0d7153682ce4fe9218f18e9df646d6afef48b2b99d96fcc7171b0d077dc58",
- "13524fc67fce7f79c97a2393c1a52de525c3e61b629013c429a072805e97f306",
- "3f53c4170e43539d801b2d5626129c98f52d8a4c0f22aeec90b378a77a57c684",
- "4e4567d938a551fcf09962a123f4b84887072fea821b4ddd84e4ffd3501188a4",
- "7de74ca5e67ca89cf300b7b4c6be892e1a6589940bd0e70decc21bcedaf4f3e7",
- "cffaf399c48e15365da11a1245aae6cc59f377ff4c624fcb64559fb72248a6ae",
- "b4eed782d4bdcf536a97667e6d3f00321ce1d4df93425f90d54eca56e5acaa9e",
- "bc06f03222dd1c20e2c6c2a3c4dc650006b27baa8a37acdb50c6ab5cf3501961",
- "dbcbae1965f2bb81da870046d613b3ab140df95a94253d4153d0e59862ff5f2d",
- "8c2240b1bc80ceaed628eca1ae924441f47049c9869ff39da8a3cbfaa459183b",
- "48590fbb06361cd0b0060119f78b9e61934dccc0a1b79e91cbbb53aec7418b85",
- "976ef08695be76cfb0950c2f7f5a45c3e66c4e61d49d22649017855ebaa6db0c",
- "33eaf49e9ecfc80b410cf2f868d4c5c920f98dbd9e30bdbd7966b80d048d5f16",
- "d15b4dc075277143c8377d1e4f4b20376d6f04333cf23a6e036b179270686f7a",
- "55c469ae9644599c401e36706867d792ec128dfa83af2682d3eac09c06e1d6e2",
- "d455a2d036b80eb9f3fd63ce0d03c8d2e8eaf808a339aa370a26c134b8df8bcb"
-]);
-async function reconcileDec16(owner,all,recipients){
- if(!recipients.not || Date.now()>=Date.parse('2026-12-18T00:00:00+07:00'))return;
- const key=x=>digest([x.audit.epoch,x.audit.fingerprint]);
- const selected=[];
- for(const x of all){
-  if(!pendingTableApproval(x,recipients)||!historyChecks.has(await key(x)))continue;
-  if(await externalStage(x)==='may')selected.push(x);
- }
- console.log('HISTORY_CANDIDATES',selected.length,all.filter(x=>pendingTableApproval(x,recipients)).length);
- if(!selected.length)return;
- const data=await api(owner.env,recordsPath(EXTERNAL_TABLES.partner.table)+'/batch_get','POST',{
-  record_ids:selected.map(x=>x.r.record_id),user_id_type:'open_id',automatic_fields:true
- });
- const checks=(data.records||[]).map(r=>[!!r.last_modified_by?.id,r.last_modified_by?.id===recipients.not,Number(r.last_modified_time)>0?new Date(Number(r.last_modified_time)+25200000).toISOString().slice(0,10):'-',r.fields?.[EF.may]===true,r.fields?.[EF.not]===true].join(' '));
- console.log('HISTORY_RESULTS',JSON.stringify(checks.reduce((a,k)=>{a[k]=(a[k]||0)+1;return a},{})));
- for(const r of data.records||[]){
-  const x=selected.find(row=>row.r.record_id===r.record_id);
-  const at=Number(r.last_modified_time),actor=r.last_modified_by?.id;
-  if(!x||actor!==recipients.not||!Number.isSafeInteger(at)||
-     at<Date.parse('2026-12-16T00:00:00+07:00')||at>=Date.parse('2026-12-17T00:00:00+07:00')||
-     r.fields?.[EF.may]!==true||r.fields?.[EF.not]!==true)continue;
-  try{
-   const latest=await eFresh(owner.env,x);
-   if(!pendingTableApproval(latest,recipients)||await key(latest)!==await key(x)||
-      latest.audit.not.at>at||await externalStage(latest)!=='may')continue;
-   await approvePartner(owner,latest,recipients,{actor,at,source:'lark_table_history',reconciledAt:Date.now(),historyDigest:await key(x)});
-   Object.assign(x,latest);
-  }catch(e){console.log('PARTNER_HISTORY_RECHECK_FAILED',x.id,String(e.message).slice(0,90));}
- }
-}
 async function recoverTableApprovals(owner,all,recipients){
  const db=owner.ctx.storage,recipient=recipients.not;
  if(!recipient)return;
@@ -370,7 +307,6 @@ export async function externalTick(owner,{unified=false}={}){
   catch(e){console.log('PARTNER_TABLE_EVENT_SUBSCRIPTION_ERROR',String(e.message));}
  }
  const all=await externalSnapshot(owner.env),recipients=await people(owner.env);
- try{await reconcileDec16(owner,all,recipients);}catch(e){console.log('PARTNER_RECONCILE_FAILED',String(e.message).slice(0,90));}
  const counts={not:0,may:0,transfer:0};
  const maySends=await deliverReviewRoute(owner,all,recipients,'may',4,counts);
  let enabledAt=await owner.ctx.storage.get('external:documents-enabled-at');if(!enabledAt){enabledAt=Date.now();await owner.ctx.storage.put('external:documents-enabled-at',enabledAt);}

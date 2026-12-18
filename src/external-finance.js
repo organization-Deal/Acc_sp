@@ -314,6 +314,7 @@ async function reconcileDec16(owner,all,recipients){
   if(!pendingTableApproval(x,recipients)||!matchesInspectedRequest(x,await key(x)))continue;
   if(await externalStage(x)==='may')selected.push(x);
  }
+ console.log('DEC_CHECK',selected.length,all.filter(x=>pendingTableApproval(x,recipients)).length);
  if(!selected.length)return;
  const data=await api(owner.env,recordsPath(EXTERNAL_TABLES.partner.table)+'/batch_get','POST',{
   record_ids:selected.map(x=>x.r.record_id),user_id_type:'open_id',automatic_fields:true
@@ -321,6 +322,7 @@ async function reconcileDec16(owner,all,recipients){
  for(const r of data.records||[]){
   const x=selected.find(row=>row.r.record_id===r.record_id);
   const at=Number(r.last_modified_time),actor=r.last_modified_by?.id;
+  console.log('DEC_RESULT',!!x,actor===recipients.not,new Date(at||0).toISOString().slice(0,10),r.fields?.[EF.may]===true,r.fields?.[EF.not]===true);
   if(!x||actor!==recipients.not||!Number.isSafeInteger(at)||
      at<Date.parse('2026-12-16T00:00:00+07:00')||at>=Date.parse('2026-12-17T00:00:00+07:00')||
      r.fields?.[EF.may]!==true||r.fields?.[EF.not]!==true)continue;

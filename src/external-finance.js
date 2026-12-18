@@ -299,6 +299,40 @@ async function recoverTableApprovals(owner,all,recipients){
  if(!active.includes(key))await db.put(activeKey,[...active,key]);
  await db.put(Object.fromEntries(pending.map(p=>[p.mark,key])));
 }
+// Expiring reconciliation for two independently inspected Lark checkbox histories.
+function matchesInspectedRequest(x,hash){
+ const id=textOf(x.r.fields[ED.number]);
+ return x.currency==='THB'&&(
+  (id==='PAY-PWA-E37331F66D2B'&&x.amount===8000&&hash==='556c92d4324ebde2e27fa10121704858b492dc8202308ee262766d22ed65ccad')||
+  (id==='PAY-ODP-8ECE97400E2F'&&x.amount===20&&hash==='5664d6f9c91298ef2ebf6789122a50bebd6c359e7ea7e22c2fdc094e05ae54b9'));
+}
+async function reconcileDec16(owner,all,recipients){
+ if(!recipients.not || Date.now()>=Date.parse('2026-12-19T00:00:00+07:00'))return;
+ const key=x=>digest([x.audit.epoch,x.audit.fingerprint]);
+ const selected=[];
+ for(const x of all){
+  if(!pendingTableApproval(x,recipients)||!matchesInspectedRequest(x,await key(x)))continue;
+  if(await externalStage(x)==='may')selected.push(x);
+ }
+ if(!selected.length)return;
+ const data=await api(owner.env,recordsPath(EXTERNAL_TABLES.partner.table)+'/batch_get','POST',{
+  record_ids:selected.map(x=>x.r.record_id),user_id_type:'open_id',automatic_fields:true
+ });
+ for(const r of data.records||[]){
+  const x=selected.find(row=>row.r.record_id===r.record_id);
+  const at=Number(r.last_modified_time),actor=r.last_modified_by?.id;
+  if(!x||actor!==recipients.not||!Number.isSafeInteger(at)||
+     at<Date.parse('2026-12-16T00:00:00+07:00')||at>=Date.parse('2026-12-17T00:00:00+07:00')||
+     r.fields?.[EF.may]!==true||r.fields?.[EF.not]!==true)continue;
+  try{
+   const latest=await eFresh(owner.env,x);
+   if(!pendingTableApproval(latest,recipients)||!matchesInspectedRequest(latest,await key(latest))||await key(latest)!==await key(x)||
+      latest.audit.not.at>at||await externalStage(latest)!=='may')continue;
+   await approvePartner(owner,latest,recipients,{actor,at,source:'lark_table_history',reconciledAt:Date.now(),historyDigest:await key(x)});
+   Object.assign(x,latest);
+  }catch(e){console.log('PARTNER_HISTORY_RECHECK_FAILED',x.id,String(e.message).slice(0,90));}
+ }
+}
 export async function externalTick(owner,{unified=false}={}){
  if(owner.env.FINANCE_ENABLED!=='true')return {disabled:true};
  const subscriptionKey='external:table-events:'+CFG.BASE_TOKEN;
@@ -307,6 +341,7 @@ export async function externalTick(owner,{unified=false}={}){
   catch(e){console.log('PARTNER_TABLE_EVENT_SUBSCRIPTION_ERROR',String(e.message));}
  }
  const all=await externalSnapshot(owner.env),recipients=await people(owner.env);
+ try{await reconcileDec16(owner,all,recipients);}catch(e){console.log('PARTNER_RECONCILE_FAILED',String(e.message).slice(0,90));}
  const counts={not:0,may:0,transfer:0};
  const maySends=await deliverReviewRoute(owner,all,recipients,'may',4,counts);
  let enabledAt=await owner.ctx.storage.get('external:documents-enabled-at');if(!enabledAt){enabledAt=Date.now();await owner.ctx.storage.put('external:documents-enabled-at',enabledAt);}

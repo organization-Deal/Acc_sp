@@ -299,33 +299,6 @@ async function recoverTableApprovals(owner,all,recipients){
  if(!active.includes(key))await db.put(activeKey,[...active,key]);
  await db.put(Object.fromEntries(pending.map(p=>[p.mark,key])));
 }
-// Recover only verified partner checkbox edits with a matching submission and editor.
-async function reconcilePartnerReviewDec25(owner,all,recipients){
- const observed=new Map([
-  ['a12e175b-14e4-45a7-a98c-f229da2a3234',[1798167183000,4600700]],
-  ['d9dc70d5-86b4-488c-bbf2-9516de9900b0',[1798167170000,955721]],
-  ['29c82d12-7f55-46e2-a16e-d593d4d4fbbb',[1798167162000,224593]],
-  ['1d6d99b6-a6e8-47b7-8348-06fae9579c57',[1798167161000,51927]]
- ]);
- const candidates=all.filter(x=>x.kind==='partner'&&x.audit?.stage==='not'&&observed.has(x.audit.epoch)&&x.r.fields[EF.not]===true);
- if(!candidates.length)return;
- const table=EXTERNAL_TABLES.partner.table;
- const data=await api(owner.env,recordsPath(table)+'/batch_get','POST',{record_ids:candidates.map(x=>x.r.record_id),user_id_type:'open_id',automatic_fields:true});
- for(const r of data.records||[]){
-  const row=candidates.find(x=>x.r.record_id===r.record_id);
-  if(!row||!recipients.not||r.last_modified_by?.id!==recipients.not)continue;
-  const at=Number(r.last_modified_time),[expected,amount]=observed.get(row.audit.epoch);
-  if(at!==expected)continue;
-  const x=await eFresh(owner.env,row),a=x.audit,f=x.r.fields;
-  if(!a||a.epoch!==row.audit.epoch||x.company?.id!=='PWA'||x.currency!=='THB'||Math.round(x.amount*100)!==amount||
-     a.stage!=='not'||a.not||a.may||a.paid||a.delivery?.may||!a.delivery?.not?.message||
-     !(at>=a.delivery.not.at&&at>=a.accounting?.at)||f[EF.not]!==true||f[EF.may]||f[EF.request]||f['หลักฐานการโอน']?.length||
-     await externalStage(x)!=='not')continue;
-  const next={...a,stage:'may',not:{actor:r.last_modified_by.id,at,source:'lark_table_history_recovery',recoveredAt:Date.now()}};
-  await eStateWrite(owner.env,x,next);
-  row.audit=next;row.r.fields[EF.status]=statusFor('may',next);
- }
-}
 export async function externalTick(owner,{unified=false}={}){
  if(owner.env.FINANCE_ENABLED!=='true')return {disabled:true};
  const subscriptionKey='external:table-events:'+CFG.BASE_TOKEN;
@@ -334,7 +307,6 @@ export async function externalTick(owner,{unified=false}={}){
   catch(e){console.log('PARTNER_TABLE_EVENT_SUBSCRIPTION_ERROR',String(e.message));}
  }
  const all=await externalSnapshot(owner.env),recipients=await people(owner.env);
- try{await reconcilePartnerReviewDec25(owner,all,recipients);}catch(e){console.log('PARTNER_REVIEW_RECONCILE_ERROR',String(e.message));}
  const counts={not:0,may:0,transfer:0};
  const maySends=await deliverReviewRoute(owner,all,recipients,'may',4,counts);
  let enabledAt=await owner.ctx.storage.get('external:documents-enabled-at');if(!enabledAt){enabledAt=Date.now();await owner.ctx.storage.put('external:documents-enabled-at',enabledAt);}

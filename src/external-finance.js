@@ -311,9 +311,6 @@ async function recoverTableApprovals(owner,all,recipients){
 }
 export async function externalTick(owner,{unified=false}={}){
  if(owner.env.FINANCE_ENABLED!=='true')return {disabled:true};
- const trace=async step=>owner.ctx.storage.put('batch:dec25:check',{step,at:Date.now()});
- await trace('เริ่ม');
- try{
  await retryTableEdits(owner);
  const subscriptionKey='external:table-events:v2:'+CFG.BASE_TOKEN;
  if(!await owner.ctx.storage.get(subscriptionKey)){
@@ -321,33 +318,30 @@ export async function externalTick(owner,{unified=false}={}){
   catch(e){console.log('PARTNER_TABLE_EVENT_SUBSCRIPTION_ERROR',String(e.message));}
  }
  const all=await externalSnapshot(owner.env),recipients=await people(owner.env);
- await trace('อ่านตารางแล้ว');
- // One-time reconciliation of verified Lark edits. Keep the minute precision of the history.
  if(Date.now()<Date.parse('2026-12-25T14:00:00+07:00')){
-  let count=0;await trace('เริ่มตรวจชุด');
-  const verified=new Set(["0a86201b4006fc909f5fc05bbf911928d943538b8beb16b189a4c3feb1869cdc","ae1da53c129a4e336c5a7e1a18b452ab06c43e2d1b2be43b3c418790ffbbbf12","1247917e7af5130b8cb26b14f3e11e08f378035f209b8a345700847c5bb7bcf3","88c5c6255004ac807e4793c58d3cbd8f722c96080075e1f443184da8b2b811f5","2b3637a2a59e0e906a9acfafb6f0b2364d6d5045d44edd1c51ba53dc4c00e03f","4339b99aae8d5e429a208cffe915b969d81ae9d1ebb62e25692acca4c63bb069","94d5c94218be5de5f2852b2fef0a59c430332e82d2e2bc3c5dc096de5357827e","d42334777cb0cfe0f7d1602d3a2303db3b938838080f5d0aa75c927050034f6c","a22edb368d5a047c370bcba650374316c523e145dd9eace50be9d4f18efad073","cef62418a789f25814a5c68c26d3f1bc6913ec3bb250bbb477268082f84d12ea","5acb2da483ad7a18a3d1003a37622837cdd4bcbc2f06fd786bbe19514263ed62","0de1beeb062fe3c756df741788e6ebab66422b367e02da8877da28cc6b4fc4cb","9496ddd6c9610ff47864c24ba9bfbaf25b1d0ca7c4cfd0fcb6f5c3a483ca52e2"]);
-  const db=owner.ctx.storage;
-  const when=minute=>({actor:recipients.not,at:Date.now(),source:'lark_table_history_recovery',observedEditMinute:minute,recoveredAt:Date.now()});
-  const minute='2026-12-25T10:33:00+07:00';
-  const binding=x=>digest([x.audit.epoch,x.audit.fingerprint,textOf(x.r.fields[ED.number]),Math.round(x.amount*100)]);
-  for(const row of all){
-   if(row.kind!=='partner'||!pendingTableApproval(row,recipients)||row.audit.delivery?.transfer||row.r.fields['ขอแก้ไข'])continue;
-   count++;await trace("รอตรวจ "+count);const hash=await binding(row);if(!verified.has(hash))continue;
-   await trace("ตรวจใบที่ "+count);const x=await eFresh(owner.env,row);
-   if(!pendingTableApproval(x,recipients)||x.audit.delivery?.transfer||await binding(x)!==hash||x.r.fields['ขอแก้ไข']||
-      x.audit.not.at>=Date.parse(minute)||x.audit.accounting.at>=Date.parse(minute)||await externalStage(x)!=='may')continue;
-   await approveExternal(owner,x,recipients,when(minute));
-   Object.assign(row,x);
+  const db=owner.ctx.storage,verified=["2b3637a2a59e0e906a9acfafb6f0b2364d6d5045d44edd1c51ba53dc4c00e03f","4339b99aae8d5e429a208cffe915b969d81ae9d1ebb62e25692acca4c63bb069","94d5c94218be5de5f2852b2fef0a59c430332e82d2e2bc3c5dc096de5357827e","d42334777cb0cfe0f7d1602d3a2303db3b938838080f5d0aa75c927050034f6c","a22edb368d5a047c370bcba650374316c523e145dd9eace50be9d4f18efad073","cef62418a789f25814a5c68c26d3f1bc6913ec3bb250bbb477268082f84d12ea","5acb2da483ad7a18a3d1003a37622837cdd4bcbc2f06fd786bbe19514263ed62","0de1beeb062fe3c756df741788e6ebab66422b367e02da8877da28cc6b4fc4cb"];
+  const binding=(r,j)=>digest([j.docNo,Math.round(Number(r.fields['ยอดรวม'])*100),j.items?.length]);
+  for(const item of await snapshot(owner.env)){
+   const {j}=item;if(!j||!item.r.fields.Approve)continue;
+   const i=verified.indexOf(await binding(item.r,j));
+   if(i<0||await db.get('internal:table-approval:'+item.r.record_id))continue;
+   const r=(await api(owner.env,recordsPath(SUMMARY)+'/'+item.r.record_id)).record,f=r.fields;
+   const minute='2026-12-25T09:'+(i===7?'50':'44')+':00+07:00',at=Date.parse(minute);
+   if(!recipients.not||f.Approve!==true||f[EF.not]!==true||f.Reject||f['ขอแก้ไข']||f['หลักฐานการโอน']?.length||
+      j.approvedPdf||await binding(r,j)!==verified[i]||!f[DELIVERY_AT]||
+      Math.max(Number(f[DELIVERY_AT]),Number(f['เวลาบัญชีตรวจผ่าน']),Number(f['เวลาขอส่งให้นอตซ้ำ']||0))>at||
+      await checkedStage({...r,fields:{...f,Approve:false,[EF.not]:false}},j)!=='not')continue;
+   const hash=await fingerprint(r,j);
+   if(textOf(f['ข้อมูลที่นอตตรวจผ่าน'])&&textOf(f['ข้อมูลที่นอตตรวจผ่าน'])!==hash)continue;
+   const proof={actor:recipients.not,source:'lark_table_history_recovery',recoveredAt:Date.now()};
+   if(!f['เวลานอตตรวจผ่าน']||!f['ผู้ตรวจสอบก่อนอนุมัติ']||!textOf(f['ข้อมูลที่นอตตรวจผ่าน'])){
+    const fields={'ผู้ตรวจสอบก่อนอนุมัติ':'นอต (NOT)','เวลานอตตรวจผ่าน':at,'ข้อมูลที่นอตตรวจผ่าน':hash};
+    await db.put('internal:review-history:'+r.record_id,{...proof,observedEditMinute:minute,fingerprint:hash});
+    await api(owner.env,recordsPath(SUMMARY)+'/'+r.record_id,'PUT',{fields});Object.assign(f,fields);
+   }
+   const observedEditMinute='2026-12-25T09:52:00+07:00';
+   await recordTableApproval(owner,r,j,recipients,{...proof,at:Date.parse(observedEditMinute),observedEditMinute});
   }
-  await trace('ตรวจคู่ค้าแล้ว '+count);let n=0;
-  const observed='2026-12-25T09:52:00+07:00';
-  for(const {r,j} of await snapshot(owner.env)){
-   if(!j||!r.fields.Approve||!verified.has(await digest([j.docNo,Math.round(Number(r.fields['ยอดรวม'])*100),j.items?.length])))continue;
-   if(await db.get('internal:table-approval:'+r.record_id))continue;
-   if(Number(r.fields['เวลานอตตรวจผ่าน'])>=Date.parse(observed)||Number(r.fields['เวลาบัญชีตรวจผ่าน'])>=Date.parse(observed))continue;
-   if(await recordTableApproval(owner,r,j,recipients,when(observed)))n++;
-  }
-  await trace('ตรวจครบ '+count+' / '+n);
  }
  const counts={not:0,may:0,transfer:0};
  const maySends=await deliverReviewRoute(owner,all,recipients,'may',4,counts);
@@ -398,7 +392,6 @@ export async function externalTick(owner,{unified=false}={}){
  for(const route of ['delegate','not'])sends+=await deliverReviewRoute(owner,all,recipients,route,Math.max(0,4-sends),counts);
  try{await recoverTableApprovals(owner,all,recipients);}catch(e){console.log('PARTNER_RECHECK_ERROR',String(e.message));}
  const transferCards=transfer.cards;await owner.ctx.storage.put('external:lastPoll',{at:Date.now(),counts,sends,transferCards});console.log('EXTERNAL_FINANCE_POLL',JSON.stringify({counts,sends,transferCards}));return {ok:true,counts,sends,transferCards};
- }catch(err){await trace('ผิดพลาด '+err.name+' '+String(err.message).replace(/[^a-zA-Z0-9 :]/g,'').slice(0,70));throw err}
 }
 // Lark supplies the editor and the changed fields in its authenticated record event.
 export function isPartnerReviewEvent(env,body){
@@ -495,7 +488,8 @@ async function applyTableEdit(owner,body){
      const item=internal.find(v=>v.r.record_id===action.record_id);
      if(item?.j){
       const r=(await api(owner.env,recordsPath(table)+'/'+action.record_id)).record;
-      await recordTableApproval(owner,r,item.j,recipients,{actor,at,source:'lark_table',eventId:body.header.event_id});
+      const saved=await recordTableApproval(owner,r,item.j,recipients,{actor,at,source:'lark_table',eventId:body.header.event_id});
+      if(!saved&&r.fields.Approve&&r.fields[EF.not]&&!r.fields['เวลานอตตรวจผ่าน']&&Date.now()-body.receivedAt<900000)throw Error('waiting for review event');
      }
      continue;
     }
@@ -515,7 +509,7 @@ async function applyTableEdit(owner,body){
    if(!x?.j)continue;
    const r=(await api(owner.env,recordsPath(SUMMARY)+'/'+action.record_id)).record;
    const f=r.fields,hash=await fingerprint(r,x.j);
-   const pending={...r,fields:{...f,[EF.not]:false}};
+   const pending={...r,fields:{...f,Approve:false,[EF.not]:false}};
    if(f[EF.not]!==true||await checkedStage(pending,x.j)!=='not'||
       !f[DELIVERY_AT]||at<Number(f[DELIVERY_AT])||at<Number(f['เวลาบัญชีตรวจผ่าน'])||
       at<Number(f['เวลาขอส่งให้นอตซ้ำ']||0))continue;
@@ -597,7 +591,7 @@ export async function externalPortalAction(owner,b,session){
  }
  throw Error('คำสั่งไม่ถูกต้อง');
 }
-export function externalTransferPage(token){return transferPage(token).replace("renderQueue();renderSlips();}catch(e){$('notice')","renderQueue();renderSlips();if(j.server)$('notice').textContent+=' • '+new Date(j.server).toISOString()+' '+JSON.stringify(j.check||{});}catch(e){$('notice')").replaceAll('/?act=transfer-api','/?act=external-transfer-api');}
+export function externalTransferPage(token){return transferPage(token).replaceAll('/?act=transfer-api','/?act=external-transfer-api');}
 
 // Both existing transfer links lead to the same queue. TEST sessions remain isolated.
 export async function unifiedPortalAuth(owner,token){
@@ -616,7 +610,7 @@ export async function unifiedPortalAction(owner,b){
   const [internal,external]=await Promise.all([groupedInternalTransfers(owner),externalPortalAction(owner,{...b,op:'rows'},saved)]);
   const rows=[...internal.map(({source,members,...x})=>({...x,doc:'เบิกภายใน • '+x.doc,originalPdf:members?undefined:x.pdf,pdf:eDocumentUrl({id:'internal:'+x.id},saved.nonce,'approved',owner.env)})),...external.rows.map(x=>({...x,kind:x.id.split(':')[0]}))];
   rows.sort((a,b)=>a.company_id.localeCompare(b.company_id)||a.kind.localeCompare(b.kind)||a.id.localeCompare(b.id));
-  return {ok:true,test:false,rows,check:await owner.ctx.storage.get('batch:dec25:check'),server:Date.now()};
+  return {ok:true,test:false,rows};
  }
  if(b.op==='prepare'){
   const result=await portalAction(owner,b,saved);

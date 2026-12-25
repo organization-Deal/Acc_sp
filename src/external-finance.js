@@ -231,9 +231,18 @@ async function eTransferSummary(owner,all,recipient,unified=false){
 }
 async function eReceipt(owner,saved,all){
  const deliveryRole=saved.delegate?'delegate':saved.stage;
- if(saved.recovery||!['not','may'].includes(saved.stage)||!saved.message||!saved.sentAt)return;
+ if(!['not','may'].includes(saved.stage)||!saved.message||!saved.sentAt)return;
  for(const sig of saved.signatures){const x=all.find(r=>r.id===sig.id);if(!x||x.audit?.epoch!==sig.epoch||await externalFingerprint(x)!==sig.fingerprint)continue;
   if(x.audit.delivery?.[deliveryRole]?.message===saved.message)continue;
+  if(saved.recovery){
+   if(!saved.delegate||x.kind!=='dealpay'||x.audit.delivery?.delegate||x.audit.stage!=='may')continue;
+   const fresh=await eFresh(owner.env,x),a=fresh.audit;
+   if(a?.epoch!==sig.epoch||a.fingerprint!==sig.fingerprint||a.delivery?.delegate||a.may||a.paid||
+      a.not?.actor!==saved.recipient||await externalStage(fresh)!=='may')continue;
+   const receipt={message:saved.message,at:saved.sentAt,recovery:true};
+   await eWrite(owner.env,fresh,{[EF.audit]:JSON.stringify({...a,delivery:{...a.delivery,delegate:receipt}})});
+   Object.assign(x,fresh);continue;
+  }
   x.audit.delivery={...x.audit.delivery,[deliveryRole]:{message:saved.message,at:saved.sentAt}};
   const at=new Date(saved.sentAt).toLocaleString('en-GB',{timeZone:'Asia/Bangkok',hour12:false});
   await eWrite(owner.env,x,{[EF.audit]:JSON.stringify(x.audit),...(saved.stage==='not'?{[EF.delivery]:'ส่งแล้ว • '+at}:{})});

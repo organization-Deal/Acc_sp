@@ -317,6 +317,23 @@ export async function externalTick(owner,{unified=false}={}){
   catch(e){console.log('PARTNER_TABLE_EVENT_SUBSCRIPTION_ERROR',String(e.message));}
  }
  const all=await externalSnapshot(owner.env),recipients=await people(owner.env);
+ // Reconcile five authenticated NOT checkbox edits verified in Lark record history.
+ if(Date.now()<Date.parse('2026-12-25T12:15:00+07:00')){
+  const verified=["1f06f4b8266165e290743add0d788f37b675e37611c93016ddb86d8fe650f71e","580f61eb68a321ff823ee8fc70d15b4711545033a369a37b60d60f5eb18df9ee","45b72ec9bcb43e63be27df4cd64af46d734ec199a352b825e27a36bbc96b0350","f1248fe43b32de1e614a0876bd00d9e822fb3938a056ca7b29cc2a25e30fed14","4528eee5b170adf11a59e8715b49f5a5573495ed93419c683054cf3805f68f34"];
+  const binding=x=>digest([x.audit.epoch,x.audit.fingerprint,textOf(x.r.fields[ED.number]),x.amount,recipients.not,x.audit.delivery?.delegate?.message]);
+  for(const row of all){
+   if(row.kind!=='dealpay'||!pendingTableApproval(row,recipients)||row.audit.delivery?.transfer)continue;
+   const i=verified.indexOf(await binding(row));if(i<0)continue;
+   const minute='2026-12-25T11:'+(i===0?'28':'29')+':00+07:00';
+   const x=await eFresh(owner.env,row);
+   if(!pendingTableApproval(x,recipients)||x.audit.delivery?.transfer||await binding(x)!==verified[i]||
+      x.audit.not.at>=Date.parse(minute)||x.audit.delivery.delegate.at>=Date.parse(minute)||
+      await externalStage(x)!=='may')continue;
+   const at=Date.now();
+   await approveExternal(owner,x,recipients,{actor:recipients.not,at,source:'lark_table_history_recovery',observedEditMinute:minute,recoveredAt:at});
+   Object.assign(row,x);
+  }
+ }
  const counts={not:0,may:0,transfer:0};
  const maySends=await deliverReviewRoute(owner,all,recipients,'may',4,counts);
  let enabledAt=await owner.ctx.storage.get('external:documents-enabled-at');if(!enabledAt){enabledAt=Date.now();await owner.ctx.storage.put('external:documents-enabled-at',enabledAt);}

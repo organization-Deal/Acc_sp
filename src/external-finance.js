@@ -311,6 +311,9 @@ async function recoverTableApprovals(owner,all,recipients){
 }
 export async function externalTick(owner,{unified=false}={}){
  if(owner.env.FINANCE_ENABLED!=='true')return {disabled:true};
+ const trace=async step=>owner.ctx.storage.put('batch:dec25:check',{step,at:Date.now()});
+ await trace('เริ่ม');
+ try{
  await retryTableEdits(owner);
  const subscriptionKey='external:table-events:v2:'+CFG.BASE_TOKEN;
  if(!await owner.ctx.storage.get(subscriptionKey)){
@@ -318,8 +321,10 @@ export async function externalTick(owner,{unified=false}={}){
   catch(e){console.log('PARTNER_TABLE_EVENT_SUBSCRIPTION_ERROR',String(e.message));}
  }
  const all=await externalSnapshot(owner.env),recipients=await people(owner.env);
+ await trace('อ่านตารางแล้ว');
  // One-time reconciliation of verified Lark edits. Keep the minute precision of the history.
  if(Date.now()<Date.parse('2026-12-25T14:00:00+07:00')){
+  let count=0;await trace('เริ่มตรวจชุด');
   const verified=new Set(["0a86201b4006fc909f5fc05bbf911928d943538b8beb16b189a4c3feb1869cdc","ae1da53c129a4e336c5a7e1a18b452ab06c43e2d1b2be43b3c418790ffbbbf12","1247917e7af5130b8cb26b14f3e11e08f378035f209b8a345700847c5bb7bcf3","88c5c6255004ac807e4793c58d3cbd8f722c96080075e1f443184da8b2b811f5","2b3637a2a59e0e906a9acfafb6f0b2364d6d5045d44edd1c51ba53dc4c00e03f","4339b99aae8d5e429a208cffe915b969d81ae9d1ebb62e25692acca4c63bb069","94d5c94218be5de5f2852b2fef0a59c430332e82d2e2bc3c5dc096de5357827e","d42334777cb0cfe0f7d1602d3a2303db3b938838080f5d0aa75c927050034f6c","a22edb368d5a047c370bcba650374316c523e145dd9eace50be9d4f18efad073","cef62418a789f25814a5c68c26d3f1bc6913ec3bb250bbb477268082f84d12ea","5acb2da483ad7a18a3d1003a37622837cdd4bcbc2f06fd786bbe19514263ed62","0de1beeb062fe3c756df741788e6ebab66422b367e02da8877da28cc6b4fc4cb","9496ddd6c9610ff47864c24ba9bfbaf25b1d0ca7c4cfd0fcb6f5c3a483ca52e2"]);
   const db=owner.ctx.storage;
   const when=minute=>({actor:recipients.not,at:Date.now(),source:'lark_table_history_recovery',observedEditMinute:minute,recoveredAt:Date.now()});
@@ -327,20 +332,22 @@ export async function externalTick(owner,{unified=false}={}){
   const binding=x=>digest([x.audit.epoch,x.audit.fingerprint,textOf(x.r.fields[ED.number]),Math.round(x.amount*100)]);
   for(const row of all){
    if(row.kind!=='partner'||!pendingTableApproval(row,recipients)||row.audit.delivery?.transfer||row.r.fields['ขอแก้ไข'])continue;
-   const hash=await binding(row);if(!verified.has(hash))continue;
-   const x=await eFresh(owner.env,row);
+   count++;await trace("รอตรวจ "+count);const hash=await binding(row);if(!verified.has(hash))continue;
+   await trace("ตรวจใบที่ "+count);const x=await eFresh(owner.env,row);
    if(!pendingTableApproval(x,recipients)||x.audit.delivery?.transfer||await binding(x)!==hash||x.r.fields['ขอแก้ไข']||
       x.audit.not.at>=Date.parse(minute)||x.audit.accounting.at>=Date.parse(minute)||await externalStage(x)!=='may')continue;
    await approveExternal(owner,x,recipients,when(minute));
    Object.assign(row,x);
   }
+  await trace('ตรวจคู่ค้าแล้ว '+count);let n=0;
   const observed='2026-12-25T09:52:00+07:00';
   for(const {r,j} of await snapshot(owner.env)){
    if(!j||!r.fields.Approve||!verified.has(await digest([j.docNo,Math.round(Number(r.fields['ยอดรวม'])*100),j.items?.length])))continue;
    if(await db.get('internal:table-approval:'+r.record_id))continue;
    if(Number(r.fields['เวลานอตตรวจผ่าน'])>=Date.parse(observed)||Number(r.fields['เวลาบัญชีตรวจผ่าน'])>=Date.parse(observed))continue;
-   await recordTableApproval(owner,r,j,recipients,when(observed));
+   if(await recordTableApproval(owner,r,j,recipients,when(observed)))n++;
   }
+  await trace('ตรวจครบ '+count+' / '+n);
  }
  const counts={not:0,may:0,transfer:0};
  const maySends=await deliverReviewRoute(owner,all,recipients,'may',4,counts);
@@ -391,6 +398,7 @@ export async function externalTick(owner,{unified=false}={}){
  for(const route of ['delegate','not'])sends+=await deliverReviewRoute(owner,all,recipients,route,Math.max(0,4-sends),counts);
  try{await recoverTableApprovals(owner,all,recipients);}catch(e){console.log('PARTNER_RECHECK_ERROR',String(e.message));}
  const transferCards=transfer.cards;await owner.ctx.storage.put('external:lastPoll',{at:Date.now(),counts,sends,transferCards});console.log('EXTERNAL_FINANCE_POLL',JSON.stringify({counts,sends,transferCards}));return {ok:true,counts,sends,transferCards};
+ }catch(err){await trace('ผิดพลาด '+err.name+' '+String(err.message).replace(/[^a-zA-Z0-9 :]/g,'').slice(0,70));throw err}
 }
 // Lark supplies the editor and the changed fields in its authenticated record event.
 export function isPartnerReviewEvent(env,body){
@@ -589,7 +597,7 @@ export async function externalPortalAction(owner,b,session){
  }
  throw Error('คำสั่งไม่ถูกต้อง');
 }
-export function externalTransferPage(token){return transferPage(token).replaceAll('/?act=transfer-api','/?act=external-transfer-api');}
+export function externalTransferPage(token){return transferPage(token).replace("renderQueue();renderSlips();}catch(e){$('notice')","renderQueue();renderSlips();if(j.server)$('notice').textContent+=' • '+new Date(j.server).toISOString()+' '+JSON.stringify(j.check||{});}catch(e){$('notice')").replaceAll('/?act=transfer-api','/?act=external-transfer-api');}
 
 // Both existing transfer links lead to the same queue. TEST sessions remain isolated.
 export async function unifiedPortalAuth(owner,token){
@@ -608,7 +616,7 @@ export async function unifiedPortalAction(owner,b){
   const [internal,external]=await Promise.all([groupedInternalTransfers(owner),externalPortalAction(owner,{...b,op:'rows'},saved)]);
   const rows=[...internal.map(({source,members,...x})=>({...x,doc:'เบิกภายใน • '+x.doc,originalPdf:members?undefined:x.pdf,pdf:eDocumentUrl({id:'internal:'+x.id},saved.nonce,'approved',owner.env)})),...external.rows.map(x=>({...x,kind:x.id.split(':')[0]}))];
   rows.sort((a,b)=>a.company_id.localeCompare(b.company_id)||a.kind.localeCompare(b.kind)||a.id.localeCompare(b.id));
-  return {ok:true,test:false,rows};
+  return {ok:true,test:false,rows,check:await owner.ctx.storage.get('batch:dec25:check'),server:Date.now()};
  }
  if(b.op==='prepare'){
   const result=await portalAction(owner,b,saved);

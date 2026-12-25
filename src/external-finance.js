@@ -311,12 +311,37 @@ async function recoverTableApprovals(owner,all,recipients){
 }
 export async function externalTick(owner,{unified=false}={}){
  if(owner.env.FINANCE_ENABLED!=='true')return {disabled:true};
- const subscriptionKey='external:table-events:'+CFG.BASE_TOKEN;
+ await retryTableEdits(owner);
+ const subscriptionKey='external:table-events:v2:'+CFG.BASE_TOKEN;
  if(!await owner.ctx.storage.get(subscriptionKey)){
   try{await api(owner.env,'drive/v1/files/'+CFG.BASE_TOKEN+'/subscribe?file_type=bitable','POST');await owner.ctx.storage.put(subscriptionKey,true);}
   catch(e){console.log('PARTNER_TABLE_EVENT_SUBSCRIPTION_ERROR',String(e.message));}
  }
  const all=await externalSnapshot(owner.env),recipients=await people(owner.env);
+ // One-time reconciliation of verified Lark edits. Keep the minute precision of the history.
+ if(Date.now()<Date.parse('2026-12-25T14:00:00+07:00')){
+  const verified=new Set(["0a86201b4006fc909f5fc05bbf911928d943538b8beb16b189a4c3feb1869cdc","ae1da53c129a4e336c5a7e1a18b452ab06c43e2d1b2be43b3c418790ffbbbf12","1247917e7af5130b8cb26b14f3e11e08f378035f209b8a345700847c5bb7bcf3","88c5c6255004ac807e4793c58d3cbd8f722c96080075e1f443184da8b2b811f5","2b3637a2a59e0e906a9acfafb6f0b2364d6d5045d44edd1c51ba53dc4c00e03f","4339b99aae8d5e429a208cffe915b969d81ae9d1ebb62e25692acca4c63bb069","94d5c94218be5de5f2852b2fef0a59c430332e82d2e2bc3c5dc096de5357827e","d42334777cb0cfe0f7d1602d3a2303db3b938838080f5d0aa75c927050034f6c","a22edb368d5a047c370bcba650374316c523e145dd9eace50be9d4f18efad073","cef62418a789f25814a5c68c26d3f1bc6913ec3bb250bbb477268082f84d12ea","5acb2da483ad7a18a3d1003a37622837cdd4bcbc2f06fd786bbe19514263ed62","0de1beeb062fe3c756df741788e6ebab66422b367e02da8877da28cc6b4fc4cb","9496ddd6c9610ff47864c24ba9bfbaf25b1d0ca7c4cfd0fcb6f5c3a483ca52e2"]);
+  const db=owner.ctx.storage;
+  const when=minute=>({actor:recipients.not,at:Date.now(),source:'lark_table_history_recovery',observedEditMinute:minute,recoveredAt:Date.now()});
+  const minute='2026-12-25T10:33:00+07:00';
+  const binding=x=>digest([x.audit.epoch,x.audit.fingerprint,textOf(x.r.fields[ED.number]),Math.round(x.amount*100)]);
+  for(const row of all){
+   if(row.kind!=='partner'||!pendingTableApproval(row,recipients)||row.audit.delivery?.transfer||row.r.fields['ขอแก้ไข'])continue;
+   const hash=await binding(row);if(!verified.has(hash))continue;
+   const x=await eFresh(owner.env,row);
+   if(!pendingTableApproval(x,recipients)||x.audit.delivery?.transfer||await binding(x)!==hash||x.r.fields['ขอแก้ไข']||
+      x.audit.not.at>=Date.parse(minute)||x.audit.accounting.at>=Date.parse(minute)||await externalStage(x)!=='may')continue;
+   await approveExternal(owner,x,recipients,when(minute));
+   Object.assign(row,x);
+  }
+  const observed='2026-12-25T09:52:00+07:00';
+  for(const {r,j} of await snapshot(owner.env)){
+   if(!j||!r.fields.Approve||!verified.has(await digest([j.docNo,Math.round(Number(r.fields['ยอดรวม'])*100),j.items?.length])))continue;
+   if(await db.get('internal:table-approval:'+r.record_id))continue;
+   if(Number(r.fields['เวลานอตตรวจผ่าน'])>=Date.parse(observed)||Number(r.fields['เวลาบัญชีตรวจผ่าน'])>=Date.parse(observed))continue;
+   await recordTableApproval(owner,r,j,recipients,when(observed));
+  }
+ }
  const counts={not:0,may:0,transfer:0};
  const maySends=await deliverReviewRoute(owner,all,recipients,'may',4,counts);
  let enabledAt=await owner.ctx.storage.get('external:documents-enabled-at');if(!enabledAt){enabledAt=Date.now();await owner.ctx.storage.put('external:documents-enabled-at',enabledAt);}
@@ -375,20 +400,65 @@ export function isPartnerReviewEvent(env,body){
   h.event_type==='drive.file.bitable_record_changed_v1'&&!!h.event_id&&
   e?.file_type==='bitable'&&e.file_token===CFG.BASE_TOKEN&&[EXTERNAL_TABLES.partner.table,EXTERNAL_TABLES.dealpay.table,SUMMARY].includes(e.table_id);
 }
+async function recordTableApproval(owner,r,j,recipients,decision){
+ const f=r.fields,actor=decision.actor,reviewedAt=Number(f['เวลานอตตรวจผ่าน']),accountingAt=Number(f['เวลาบัญชีตรวจผ่าน']);
+ if(!j||!actor||![recipients.not,recipients.may].includes(actor)||!Number.isSafeInteger(decision.at)||
+    f.Approve!==true||f['ขอแก้ไข']||f['หลักฐานการโอน']?.length||f.Reject||j.approvedPdf||
+    !reviewedAt||!accountingAt||decision.at<Math.max(reviewedAt,accountingAt,Number(f['เวลาขอส่งให้นอตซ้ำ']||0))||
+    await checkedStage({...r,fields:{...f,Approve:false}},j)!=='may')return false;
+ const hash=await fingerprint(r,j),key='internal:table-approval:'+r.record_id;
+ const old=await owner.ctx.storage.get(key);
+ if(old&&old.at>=decision.at)return false;
+ await owner.ctx.storage.put(key,{...decision,reviewedAt,accountingAt,fingerprint:hash});
+ return true;
+}
+function tableChecked(value){
+ if(typeof value==='string'){try{value=JSON.parse(value)}catch{return false}}
+ return value===true||value==='true'||value===1;
+}
+const editPrefix='finance:verified-edit:v1:';
+async function retryTableEdits(owner){
+ const db=owner.ctx.storage;
+ const items=await db.list({prefix:editPrefix,limit:12});
+ for(const [key,body] of items){
+  if(Date.now()-body.receivedAt>86400000){await db.delete(key);continue;}
+  try{await applyTableEdit(owner,body);await db.delete(key)}
+  catch(err){console.log('TABLE_EDIT_PENDING',body.header.event_id,String(err.message).slice(0,120))}
+ }
+}
 export async function externalTableReview(owner,body){
  if(!isPartnerReviewEvent(owner.env,body))return;
- const e=body.event,actor=e.operator_id?.open_id,raw=Number(e.update_time);
- const at=raw<1e11?raw*1000:raw;
+ const {event_id,create_time}=body.header;
+ const e=body.event;
+ if(!e.operator_id?.open_id||!Array.isArray(e.action_list))return;
+ // Keep only event metadata and checkbox or attachment deltas; never store webhook credentials.
+ const actions=[];
+ for(const a of e.action_list){
+  if(a.action!=='record_edited'||!Array.isArray(a.after_value))continue;
+  const after_value=a.after_value.filter(v=>tableChecked(v.field_value)||String(v.field_value).includes('file_token')||String(v.field_value).includes('"token"'));
+  if(after_value.length)actions.push({action:a.action,record_id:a.record_id,after_value,before_value:a.before_value?.filter(v=>after_value.some(w=>w.field_id===v.field_id))});
+ }
+ if(!actions.length)return;
+ const db=owner.ctx.storage;
+ const key=editPrefix+event_id;
+ const item={receivedAt:Date.now(),header:{event_id,create_time},event:{operator_id:{open_id:e.operator_id.open_id},update_time:e.update_time,table_id:e.table_id,action_list:actions}};
+ if(JSON.stringify(item).length<20000)await db.put(key,item);
+ try{await applyTableEdit(owner,item);await db.delete(key)}
+ catch(err){console.log('TABLE_EDIT_FAILED',event_id,String(err.message).slice(0,120));throw err}
+}
+async function applyTableEdit(owner,body){
+ const e=body.event,actor=e.operator_id?.open_id,raw=Number(e.update_time||body.header.create_time);
+ const at=raw<1e11?raw*1000:raw>=1e15?Math.floor(raw/1000):raw;
  if(!actor||!Number.isSafeInteger(at)||at<=0||at>Date.now()+60000)return;
  const recipients=await people(owner.env),role=actor===recipients.not?'not':actor===recipients.may?'may':null;
  if(!role)return;
  const table=e.table_id;
- if(table===SUMMARY&&role!=='not')return;
+
  const fields=await api(owner.env,recordsPath(table).replace(/\/records$/,'/fields')+'?page_size=100');
  const field=fields.items.find(f=>f.field_name===EF[role]&&f.type===7)?.field_id;
  const slipField=table===SUMMARY&&fields.items.find(f=>f.field_name==='หลักฐานการโอน'&&f.type===17)?.field_id;
  const approvalKindForTable=table===EXTERNAL_TABLES.partner.table?'partner':table===EXTERNAL_TABLES.dealpay.table?'dealpay':null;
- const approvalField=approvalKindForTable&&fields.items.find(f=>f.field_name===EF.may&&f.type===7)?.field_id;
+ const approvalField=fields.items.find(f=>f.field_name===(table===SUMMARY?'Approve':EF.may)&&f.type===7)?.field_id;
  if(!field&&!slipField&&!approvalField)return;
  let internal,notifyMay=false;
  for(const action of e.action_list||[]){
@@ -410,8 +480,17 @@ export async function externalTableReview(owner,body){
    }
   }
   if(approvalField){
-   const changed=list=>[true,'true','"true"'].includes(list?.find(v=>v.field_id===approvalField)?.field_value);
+   const changed=list=>tableChecked(list?.find(v=>v.field_id===approvalField)?.field_value);
    if(changed(action.after_value)&&!changed(action.before_value)){
+    if(table===SUMMARY){
+     internal??=await snapshot(owner.env);
+     const item=internal.find(v=>v.r.record_id===action.record_id);
+     if(item?.j){
+      const r=(await api(owner.env,recordsPath(table)+'/'+action.record_id)).record;
+      await recordTableApproval(owner,r,item.j,recipients,{actor,at,source:'lark_table',eventId:body.header.event_id});
+     }
+     continue;
+    }
     const x=await eFresh(owner.env,{kind:approvalKindForTable,table,r:{record_id:action.record_id}});
     // The verified table event is independent of chat delivery.
     if(x.audit&&pendingTableApproval(x,recipients)&&x.audit.not.at<=at&&x.audit.accounting?.at<=at&&await externalStage(x)==='may')
@@ -421,7 +500,7 @@ export async function externalTableReview(owner,body){
   }
   if(role!=='not'||!field)continue;
   const before=action.before_value?.find(v=>v.field_id===field),after=action.after_value?.find(v=>v.field_id===field);
-  if(![true,'true','"true"'].includes(after?.field_value)||[true,'true','"true"'].includes(before?.field_value))continue;
+  if(!tableChecked(after?.field_value)||tableChecked(before?.field_value))continue;
   if(table===SUMMARY){
    internal??=await snapshot(owner.env);
    const x=internal.find(item=>item.r.record_id===action.record_id);

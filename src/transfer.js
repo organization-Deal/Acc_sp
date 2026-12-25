@@ -145,6 +145,13 @@ async function payableBeforeSigning(owner,r,j,cache={}){
  const beforeApproval={...r,fields:{...f,Approve:false}};
  if(await checkedStage(beforeApproval,j)!=='may')return false;
  const hash=await fingerprint(r,j);
+ const tableDecision=await owner.ctx.storage.get('internal:table-approval:'+r.record_id);
+ if(tableDecision&&tableDecision.fingerprint===hash&&tableDecision.reviewedAt===Number(f['เวลานอตตรวจผ่าน'])&&
+    tableDecision.accountingAt===Number(f['เวลาบัญชีตรวจผ่าน'])&&tableDecision.at>=tableDecision.reviewedAt&&
+    !f['ขอแก้ไข']&&!f['หลักฐานการโอน']?.length){
+  const actors=cache.approvers??=await people(owner.env);
+  if(tableDecision.actor&&[actors.not,actors.may].includes(tableDecision.actor))return true;
+ }
  const receipt=textOf(f['หลักฐานส่งให้เมย์']).split(' • ').at(-1);
  if(!receipt)return false;
  const cards=cache.cards??=await owner.ctx.storage.list({prefix:'card:v3:may:'});

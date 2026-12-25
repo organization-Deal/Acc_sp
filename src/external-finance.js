@@ -80,9 +80,10 @@ export async function externalStage(x){
  if(a.stage==='transfer'&&a.may?.actor&&a.may?.at)return await documentReady(x,'approved',a.fingerprint)?'transfer':'documents';
  return 'blocked';
 }
-const eStatus={documents:'รอสร้างเอกสาร PDF',accounting:'รอบัญชีเช็ก',not:'บัญชีเช็กแล้ว • รอนอตตรวจ',may:'นอตตรวจผ่าน • รอเมย์อนุมัติ',transfer:'เมย์อนุมัติแล้ว • รอนอตโอน',returned:'ส่งกลับให้บัญชีตรวจใหม่',closed:'บันทึกโอนแล้ว'};
-const permitsDelegate=x=>x.kind==='partner'&&!!x.audit?.epoch&&!!x.audit?.not?.actor&&!!x.audit.not.at;
-async function approvePartner(owner,x,recipients,decision){
+const eStatus={documents:'รอสร้างเอกสาร PDF',accounting:'รอบัญชีเช็ก',not:'บัญชีเช็กแล้ว • รอนอตตรวจ',may:'นอตตรวจผ่าน • รอเมย์หรือนอตอนุมัติ',transfer:'เมย์อนุมัติแล้ว • รอนอตโอน',returned:'ส่งกลับให้บัญชีตรวจใหม่',closed:'บันทึกโอนแล้ว'};
+const approvalKind=kind=>kind==='partner'||kind==='dealpay';
+const permitsDelegate=x=>approvalKind(x.kind)&&!!x.audit?.epoch&&!!x.audit?.not?.actor&&!!x.audit.not.at;
+async function approveExternal(owner,x,recipients,decision){
  const a=x.audit,f=x.r.fields;
  if(!permitsDelegate(x)||a.not.actor!==recipients.not||!decision.actor||
     ![recipients.not,recipients.may].includes(decision.actor)||a.may||a.paid||
@@ -122,7 +123,7 @@ async function ePatch(owner,key,saved,c){const hash=await digest(c);if(saved.ren
 const eDocumentUrl=(x,nonce,stage,env)=> (env?.WORKER_URL||'https://accsp2026.organization-23c.workers.dev')+'/?act=external-document&k='+encodeURIComponent(nonce)+'&id='+encodeURIComponent(x.id)+'&stage='+stage;
 function eDescription(x){return '**'+eMd(EXTERNAL_TABLES[x.kind].label)+' • '+eMd(x.r.fields[ED.number]||x.doc)+'**\n'+eMd(x.company?.name||'ยังไม่ระบุบริษัท')+'\n'+eMd(x.detail)+(x.machine?' • '+eMd(x.machine):'')+'\nผู้รับ: '+eMd(x.name)+' • **'+eMoney(x.amount)+' '+x.currency+'**\n'+eMd(x.bank)+' • '+eMd(x.paymentInstructions||x.account)+'\n'+(x.peak?'[ดู PEAK เดิม]('+x.peak+') | ':'')+'[เปิดรายการและหลักฐาน]('+eUrl(x)+')';}
 async function eRender(saved,all){
- const elements=[ePara(saved.recovery?'ตารางถูกติ๊กแล้ว แต่ยังไม่มีผลอนุมัติในระบบ ตรวจรายการก่อนยืนยันในชื่อนอต • ยังไม่มีการโอนเงิน':saved.delegate?'อนุมัติคู่ค้าในชื่อนอต • การอนุมัติยังไม่ใช่การโอนเงิน': 'บัญชีเช็ก → นอตตรวจ → เมย์อนุมัติ → กลับนอตโอน\nปุ่มใช้ได้เฉพาะ'+(saved.stage==='not'?'นอต':'เมย์')+' • การอนุมัติยังไม่ใช่การโอนเงิน')];let pending=0;
+ const elements=[ePara(saved.recovery?'ตารางถูกติ๊กแล้ว แต่ยังไม่มีผลอนุมัติในระบบ ตรวจรายการก่อนยืนยันในชื่อนอต • ยังไม่มีการโอนเงิน':saved.delegate?'อนุมัติคู่ค้า / DEALPAY ในชื่อนอต • การอนุมัติยังไม่ใช่การโอนเงิน': 'บัญชีเช็ก → นอตตรวจ → เมย์หรือนอตอนุมัติ → กลับนอตโอน\nปุ่มใช้ได้เฉพาะ'+(saved.stage==='not'?'นอต':'เมย์')+' • การอนุมัติยังไม่ใช่การโอนเงิน')];let pending=0;
  for(const sig of saved.signatures){const x=all.find(r=>r.id===sig.id);if(!x){elements.push(ePara('รายการต้นทางไม่พบ'));continue;}
   elements.push(ePara(eDescription(x)+'\n[เปิดใบขอจ่าย PDF]('+eDocumentUrl(x,saved.nonce,'request')+')'));const stage=await externalStage(x),same=x.audit?.epoch===sig.epoch&&await externalFingerprint(x)===sig.fingerprint;
   if(same&&stage==='documents'&&x.audit?.may?.actor)elements.push(ePara('อนุมัติแล้ว • รอสร้าง PDF'));
@@ -132,7 +133,7 @@ async function eRender(saved,all){
  }
  elements.splice(1,0,ePara('เหลือให้ตรวจ '+pending+' / '+saved.signatures.length+' รายการ'));
  if(pending>1)elements.push({tag:'action',actions:[{...eButton((saved.stage==='not'?'ตรวจผ่าน':'อนุมัติ')+'ที่เหลือ '+pending+' รายการ',{externalFinance:true,nonce:saved.nonce,action:'accept-all'}),type:'primary',confirm:{title:ePlain('ยืนยัน '+pending+' รายการ'),text:ePlain('ตรวจเอกสาร บริษัท ยอด และบัญชีผู้รับครบแล้ว')}}]});
- return {card:eCard(saved.recovery?'คู่ค้า • ยืนยันรายการค้างจากตาราง':saved.delegate?'คู่ค้า • นอตอนุมัติ':saved.stage==='not'?'คู่ค้า / DEALPAY • รอนอตตรวจ':'คู่ค้า / DEALPAY • รอเมย์อนุมัติ',elements,saved.stage==='not'?'blue':'purple'),pending};
+ return {card:eCard(saved.recovery?'คู่ค้า / DEALPAY • ยืนยันรายการค้างจากตาราง':saved.delegate?'คู่ค้า / DEALPAY • นอตอนุมัติ':saved.stage==='not'?'คู่ค้า / DEALPAY • รอนอตตรวจ':'คู่ค้า / DEALPAY • รอเมย์อนุมัติ',elements,saved.stage==='not'?'blue':'purple'),pending};
 }
 const eTransferUrl=(saved,env)=>(env.WORKER_URL||'https://accsp2026.organization-23c.workers.dev')+'/?act=external-transfers&k='+encodeURIComponent(saved.nonce);
 const transferSummary=x=>x.kind==='internal'?x.summary:expenseSummary([x.detail],x.note);
@@ -200,7 +201,7 @@ async function eTransferSummary(owner,all,recipient,unified=false){
  if(current?.saved.message&&current.saved.sentAt){
   const {message,sentAt}=current.saved;
   for(const row of rows){
-   if(row.kind!=='partner'||row.audit?.delivery?.transfer||!row.audit?.may?.source||
+   if(!approvalKind(row.kind)||row.audit?.delivery?.transfer||!row.audit?.may?.source||
       row.audit.may.at>sentAt)continue;
    try{
     const fresh=await eFresh(owner.env,row),a=fresh.audit;
@@ -252,7 +253,7 @@ async function deliverReviewRoute(owner,all,recipients,route,budget,counts){
    if(pending&&saved.recipient===recipient&&Date.now()-saved.created<7*86400000){active.push(key);for(const s of saved.signatures){const x=all.find(r=>r.id===s.id);if(x&&x.audit?.epoch===s.epoch&&await externalFingerprint(x)===s.fingerprint&&await externalStage(x)===stage)covered.add(x.id);}}
    else {saved.retired=true;await owner.ctx.storage.put(key,saved);}
   }
-  const remaining=[];for(const x of all)if((!delegate||(permitsDelegate(x)&&x.audit.not.actor===recipients.not))&&await externalStage(x)===stage){if(!delegate)counts[stage]++;if(!covered.has(x.id))remaining.push(x);}
+  const remaining=[];for(const x of all)if((!delegate||(permitsDelegate(x)&&x.audit.not.actor===recipients.not))&&await externalStage(x)===stage){if(!delegate)counts[stage]++;if(!covered.has(x.id)&&!(delegate&&x.kind==='dealpay'&&pendingTableApproval(x,recipients)))remaining.push(x);}
   remaining.sort((a,b)=>a.kind.localeCompare(b.kind)||a.company.id.localeCompare(b.company.id)||a.id.localeCompare(b.id));
   for(let i=0;i<remaining.length&&sends<budget;i+=5){
    const rows=remaining.slice(i,i+5),signatures=await Promise.all(rows.map(async x=>({id:x.id,fingerprint:await externalFingerprint(x),epoch:x.audit.epoch})));
@@ -344,7 +345,7 @@ export async function externalTick(owner,{unified=false}={}){
   }
   if(!x.audit)continue;const stage=await externalStage(x);
   // Avoid a second write while waiting for the delivery receipt.
-  if(x.kind==='partner'&&stage==='transfer'&&x.audit.may?.source&&!x.audit.delivery?.transfer)continue;
+  if(approvalKind(x.kind)&&stage==='transfer'&&x.audit.may?.source&&!x.audit.delivery?.transfer)continue;
   if(stage==='documents'&&x.audit.may?.actor&&x.audit.stage==='transfer'&&textOf(x.r.fields[EF.status])==='อนุมัติแล้ว • รอสร้าง PDF')continue;
   const status=stage==='changed'?'ข้อมูลรายการเปลี่ยน • ให้บัญชีตรวจใหม่':stage==='blocked'?'ข้อมูลไม่ครบ • '+externalProblem(x):statusFor(stage,x.audit);
   if(status&&textOf(x.r.fields[EF.status])!==status)await eWrite(owner.env,x,{[EF.status]:status,...(['changed','blocked'].includes(stage)?{[EF.not]:false,[EF.may]:false}:{})});
@@ -377,7 +378,8 @@ export async function externalTableReview(owner,body){
  const fields=await api(owner.env,recordsPath(table).replace(/\/records$/,'/fields')+'?page_size=100');
  const field=fields.items.find(f=>f.field_name===EF[role]&&f.type===7)?.field_id;
  const slipField=table===SUMMARY&&fields.items.find(f=>f.field_name==='หลักฐานการโอน'&&f.type===17)?.field_id;
- const approvalField=table===EXTERNAL_TABLES.partner.table&&fields.items.find(f=>f.field_name===EF.may&&f.type===7)?.field_id;
+ const approvalKindForTable=table===EXTERNAL_TABLES.partner.table?'partner':table===EXTERNAL_TABLES.dealpay.table?'dealpay':null;
+ const approvalField=approvalKindForTable&&fields.items.find(f=>f.field_name===EF.may&&f.type===7)?.field_id;
  if(!field&&!slipField&&!approvalField)return;
  let internal,notifyMay=false;
  for(const action of e.action_list||[]){
@@ -401,11 +403,10 @@ export async function externalTableReview(owner,body){
   if(approvalField){
    const changed=list=>[true,'true','"true"'].includes(list?.find(v=>v.field_id===approvalField)?.field_value);
    if(changed(action.after_value)&&!changed(action.before_value)){
-    const x=await eFresh(owner.env,{kind:'partner',table,r:{record_id:action.record_id}});
+    const x=await eFresh(owner.env,{kind:approvalKindForTable,table,r:{record_id:action.record_id}});
     // The verified table event is independent of chat delivery.
-    if(x.r.fields[EF.may]===true&&x.r.fields[EF.not]===true&&!x.r.fields[EF.request]&&!x.r.fields['หลักฐานการโอน']?.length&&
-       x.audit?.not?.actor===recipients.not&&x.audit.not.at<=at&&await externalStage(x)==='may')
-     await approvePartner(owner,x,recipients,{actor,at,source:'lark_table',eventId:body.header.event_id});
+    if(x.audit&&pendingTableApproval(x,recipients)&&x.audit.not.at<=at&&x.audit.accounting?.at<=at&&await externalStage(x)==='may')
+     await approveExternal(owner,x,recipients,{actor,at,source:'lark_table',eventId:body.header.event_id});
     continue;
    }
   }
@@ -453,9 +454,8 @@ export async function externalCallback(owner,b){
    if(stage!==saved.stage){results.push({id:x.id,already:true});continue;}
    const a={...x.audit};if(v.action==='return'){a.stage='returned';a.returned={actor,at:Date.now(),from:saved.stage};delete a.not;delete a.may;}
    else if(saved.stage==='not'){a.not={actor,at:Date.now()};a.stage='may';}
-   else if(x.kind==='partner')await approvePartner(owner,x,recipients,{actor,at:Date.now(),source:'lark_chat'});
-   else {if(a.not?.actor!==recipients.not)throw Error('ไม่พบผลตรวจของนอต');a.may={actor,at:Date.now()};a.stage='transfer';}
-   if(v.action==='return'||saved.stage==='not'||x.kind!=='partner')await eStateWrite(owner.env,x,a);
+   else await approveExternal(owner,x,recipients,{actor,at:Date.now(),source:'lark_chat'});
+   if(v.action==='return'||saved.stage==='not')await eStateWrite(owner.env,x,a);
    Object.assign(original,x);delete saved.errors[x.id];results.push({id:x.id,ok:true});
   }catch(e){saved.errors[sig.id]=String(e.message||e);results.push({id:sig.id,ok:false,error:saved.errors[sig.id]});}
  }

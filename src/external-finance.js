@@ -363,7 +363,7 @@ export function isPartnerReviewEvent(env,body){
  return env.FINANCE_ENABLED==='true'&&!!env.LARK_VERIFICATION_TOKEN&&
   h?.token===env.LARK_VERIFICATION_TOKEN&&h.app_id===CFG.LARK_APP_ID&&
   h.event_type==='drive.file.bitable_record_changed_v1'&&!!h.event_id&&
-  e?.file_type==='bitable'&&e.file_token===CFG.BASE_TOKEN&&[EXTERNAL_TABLES.partner.table,SUMMARY].includes(e.table_id);
+  e?.file_type==='bitable'&&e.file_token===CFG.BASE_TOKEN&&[EXTERNAL_TABLES.partner.table,EXTERNAL_TABLES.dealpay.table,SUMMARY].includes(e.table_id);
 }
 export async function externalTableReview(owner,body){
  if(!isPartnerReviewEvent(owner.env,body))return;
@@ -411,7 +411,7 @@ export async function externalTableReview(owner,body){
   }
   if(role!=='not'||!field)continue;
   const before=action.before_value?.find(v=>v.field_id===field),after=action.after_value?.find(v=>v.field_id===field);
-  if(![true,'true'].includes(after?.field_value)||[true,'true'].includes(before?.field_value))continue;
+  if(![true,'true','"true"'].includes(after?.field_value)||[true,'true','"true"'].includes(before?.field_value))continue;
   if(table===SUMMARY){
    internal??=await snapshot(owner.env);
    const x=internal.find(item=>item.r.record_id===action.record_id);
@@ -427,7 +427,9 @@ export async function externalTableReview(owner,body){
     'ผู้ตรวจสอบก่อนอนุมัติ':'นอต (NOT)','เวลานอตตรวจผ่าน':at,'ข้อมูลที่นอตตรวจผ่าน':hash}});
    continue;
   }
-  const x=await eFresh(owner.env,{kind:'partner',table,r:{record_id:action.record_id}});
+  const kind=table===EXTERNAL_TABLES.dealpay.table?'dealpay':'partner';
+  const x=await eFresh(owner.env,{kind,table,r:{record_id:action.record_id}});
+  if(kind==='dealpay'&&(x.r.fields[EF.may]||x.r.fields[EF.request]||x.r.fields['หลักฐานการโอน']?.length||x.audit?.may||x.audit?.paid||x.audit?.not||!x.audit?.delivery?.not?.at||at<x.audit.delivery.not.at))continue;
   if(x.r.fields[EF[role]]!==true||await externalStage(x)!==role)continue;
   // Bind the table decision to the current accounting submission.
   if(at<x.audit.accounting.at)continue;
